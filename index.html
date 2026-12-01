@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Night Warden</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Press+Start+2P&family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="stage">
+  <canvas id="game" width="960" height="576"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="hud-day" class="pill">DAY 1</div>
+    <div id="hud-timer" class="pill">2:00</div>
+    <div class="hud-right">
+      <button id="btn-full" class="pill btn hidden" title="Full screen">&#x26F6;</button>
+      <button id="btn-notebook" class="pill btn">&#128210; <span class="lbl">Notebook</span> <b id="hud-clues">0/3</b></button>
+    </div>
+  </div>
+
+  <div id="prompt" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+  <div id="room-label" class="hidden"></div>
+
+  <div id="dialogue" class="hidden">
+    <canvas id="portrait" width="200" height="200"></canvas>
+    <div class="dlg-body">
+      <div id="dlg-name"></div>
+      <div id="dlg-text"></div>
+      <div id="dlg-trans"></div>
+      <div id="quiz" class="hidden"></div>
+      <div class="dlg-foot">
+        <button id="btn-translate" class="btn small">Terjemahkan (T)</button>
+        <span class="dlg-next" id="dlg-next">E / Space &#9654;</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="touch" class="hidden">
+    <div id="touch-zone"></div>
+    <div id="joy" class="hidden"><div id="joy-knob"></div></div>
+    <div id="touch-hint">Drag to walk &middot; <i>Geser untuk berjalan</i></div>
+    <button id="touch-a" class="dim">E</button>
+  </div>
+</div>
+
+<!-- TITLE -->
+<div id="screen-title" class="screen">
+  <div class="panel title-panel">
+    <div class="badge-icon">&#9733;</div>
+    <h1>NIGHT<br>WARDEN</h1>
+    <p class="sub">A prisoner has escaped. Find him!<br><i>Seorang napi kabur. Temukan dia!</i></p>
+    <div id="day-select"></div>
+    <details class="howto">
+      <summary>How to play &middot; Cara bermain</summary>
+      <ol>
+        <li>You are the <b>warden</b>. Walk with <kbd>WASD</kbd> / <kbd>Arrow keys</kbd>. On a phone: <b>drag your finger</b> on the screen to walk and press the round button to talk.<br><i>Kamu adalah sipir. Di HP: geser jari di layar untuk berjalan, tekan tombol bulat untuk bicara.</i></li>
+        <li>Talk to prisoners with <kbd>E</kbd> or <kbd>Space</kbd>. Answer their <b>English challenge</b>, then they tell you <b>one clue</b> about the escapee. A wrong answer costs 10 seconds.<br><i>Bicara dengan napi. Jawab soal bahasa Inggris mereka, lalu mereka memberi satu petunjuk. Salah jawab = -10 detik.</i></li>
+        <li>Read your clues in the <b>Notebook</b> (<kbd>N</kbd>). Press <kbd>T</kbd> to translate.<br><i>Baca petunjuk di Notebook. Tekan T untuk terjemahan.</i></li>
+        <li>Go to <b>your desk</b> in the office to see the <b>line-up</b>. Choose the real escapee!<br><i>Ke meja kantormu untuk melihat barisan tersangka. Pilih napi yang asli!</i></li>
+        <li>Some prisoners compare the escapee <b>with themselves</b>: look at them! On Day 4, <b>one prisoner lies</b>.<br><i>Beberapa napi membandingkan si buron dengan diri mereka. Di Day 4, satu napi berbohong.</i></li>
+        <li>The clock only runs while you walk. Be fast for more stars!<br><i>Waktu hanya berjalan saat kamu bergerak.</i></li>
+      </ol>
+    </details>
+    <button id="btn-sound" class="btn small ghost">Sound: ON</button>
+  </div>
+</div>
+
+<!-- BRIEFING -->
+<div id="screen-briefing" class="screen hidden">
+  <div class="panel brief-panel">
+    <div class="alarm">&#9888; ALARM &#9888;</div>
+    <h2 id="brief-title">DAY 1 &mdash; 02:00 AM</h2>
+    <div id="brief-text"></div>
+    <div id="brief-trans" class="trans"></div>
+    <div class="row">
+      <button id="brief-translate" class="btn small ghost">Terjemahkan</button>
+      <button id="brief-start" class="btn primary">Start the search &#9654;</button>
+    </div>
+  </div>
+</div>
+
+<!-- NOTEBOOK -->
+<div id="screen-notebook" class="screen hidden">
+  <div class="panel notebook-panel">
+    <h2>&#128210; Notebook</h2>
+    <p class="muted">Clues about the escapee &middot; <i>Petunjuk tentang napi yang kabur</i></p>
+    <ul id="notebook-list" class="clue-list"></ul>
+    <div class="row">
+      <button id="nb-translate" class="btn small ghost">Terjemahkan (T)</button>
+      <button id="nb-close" class="btn primary">Close (N)</button>
+    </div>
+  </div>
+</div>
+
+<!-- EVIDENCE -->
+<div id="screen-evidence" class="screen hidden">
+  <div class="panel ev-panel">
+    <div class="ev-head"><span id="ev-icon"></span><h2 id="ev-title"></h2></div>
+    <p id="ev-sub" class="muted"></p>
+    <div id="ev-body"></div>
+    <div id="ev-feedback"></div>
+    <div class="row">
+      <button id="ev-translate" class="btn small ghost">Terjemahkan (T)</button>
+      <button id="ev-close" class="btn ghost">Leave</button>
+      <button id="ev-next" class="btn primary hidden">Continue &#9654;</button>
+    </div>
+  </div>
+</div>
+
+<!-- CONFIRM -->
+<div id="screen-confirm" class="screen hidden">
+  <div class="panel confirm-panel">
+    <h2>Open the line-up?</h2>
+    <p id="confirm-text"></p>
+    <div class="row">
+      <button id="confirm-no" class="btn ghost">Not yet</button>
+      <button id="confirm-yes" class="btn primary">Yes, show me</button>
+    </div>
+  </div>
+</div>
+
+<!-- LINEUP -->
+<div id="screen-lineup" class="screen hidden">
+  <div class="lineup-wrap">
+    <div class="lineup-head">
+      <h2>THE LINE-UP</h2>
+      <p class="muted">The police caught these men near the prison. Which one is the escapee?<br><i>Polisi menangkap orang-orang ini di dekat penjara. Siapa napi yang kabur?</i></p>
+    </div>
+    <div class="lineup-body">
+      <div id="lineup-cards"></div>
+      <aside class="lineup-clues">
+        <h3>Your clues</h3>
+        <ul id="lineup-clue-list" class="clue-list compact"></ul>
+        <button id="lu-translate" class="btn small ghost">Terjemahkan (T)</button>
+        <p class="muted tip">Tip: press <b>&#10005;</b> on a card to cross out a suspect who does not match.<br><i>Coret tersangka yang tidak cocok.</i></p>
+        <p id="lu-liar-tip" class="muted tip hidden">&#129317; One clue is a <b>lie</b>. Click a clue to mark it as a lie.<br><i>Satu petunjuk bohong. Klik petunjuk untuk menandainya.</i></p>
+      </aside>
+    </div>
+    <div class="lineup-foot">
+      <button id="lu-back" class="btn ghost">&#9664; Back to the prison</button>
+      <button id="lu-arrest" class="btn danger" disabled>Choose a suspect</button>
+    </div>
+  </div>
+</div>
+
+<!-- RESULT -->
+<div id="screen-result" class="screen hidden">
+  <div class="panel result-panel">
+    <h2 id="res-title"></h2>
+    <div id="res-stars"></div>
+    <div class="res-grid">
+      <div class="res-portrait"><canvas id="res-canvas" width="280" height="520"></canvas><div id="res-cap"></div></div>
+      <div class="res-info">
+        <p id="res-text"></p>
+        <h3 id="res-check-title"></h3>
+        <ul id="res-check" class="clue-list compact"></ul>
+      </div>
+    </div>
+    <div class="row">
+      <button id="res-menu" class="btn ghost">Menu</button>
+      <button id="res-retry" class="btn ghost">Play again</button>
+      <button id="res-next" class="btn primary">Next day &#9654;</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script src="js/content.js"></script>
+<script src="js/draw.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
