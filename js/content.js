@@ -405,15 +405,47 @@ function makeQuestion(level, used, onlyTypes) {
    EVIDENCE: clues hidden around the prison, each with a mini game
    ============================================================ */
 const EVIDENCE_TYPES = {
-  letter:  { en: 'Letter', id: 'Surat', icon: '\u{1F4C4}', verb: 'Read the letter', spots: [[3, 3], [7, 3], [11, 3], [15, 3]],
+  letter:  { en: 'Letter', id: 'Surat', icon: '\u{1F4C4}', verb: 'Read the letter',
     ok: (s) => ['top', 'pants', 'hat', 'glasses', 'hair'].includes(s.attr) },
-  laundry: { en: 'Laundry list', id: 'Daftar cucian', icon: '\u{1F9FA}', verb: 'Check the laundry list', spots: [[10, 15], [7, 12]],
+  laundry: { en: 'Laundry list', id: 'Daftar cucian', icon: '\u{1F9FA}', verb: 'Check the laundry list',
     ok: (s) => s.attr === 'top' || s.attr === 'pants' || (s.attr === 'hat' && s.value !== 'none') },
-  cctv:    { en: 'Security camera', id: 'Kamera CCTV', icon: '\u{1F4F9}', verb: 'Watch the camera', spots: [[15, 5]],
+  cctv:    { en: 'Security camera', id: 'Kamera CCTV', icon: '\u{1F4F9}', verb: 'Watch the camera',
     ok: (s) => ['hat', 'glasses', 'facial', 'height'].includes(s.attr) },
-  archive: { en: 'Prisoner file', id: 'Arsip napi', icon: '\u{1F5C2}️', verb: 'Open the prisoner file', spots: [[20, 11]],
+  archive: { en: 'Prisoner file', id: 'Arsip napi', icon: '\u{1F5C2}️', verb: 'Open the prisoner file',
     ok: (s) => ['height', 'mark', 'hair'].includes(s.attr) },
+  // HARD: hidden torn notes (no sparkle until you find them)
+  scrap:   { en: 'Torn note', id: 'Sobekan catatan', icon: '\u{1F4DD}', verb: 'Pick up the torn note', hidden: true,
+    ok: () => true },
 };
+
+// the torn note: the shortest way to say the clue, first sentence only
+const stripTags = (t) => t.replace(/<[^>]+>/g, '');
+function scrapPhrase(s) {
+  const opts = clueOptions(s);
+  const len = (o) => stripTags(o[0]).split(/\.\s/)[0].split(' ').length;
+  return opts.slice().sort((a, b) => len(a) - len(b))[0];
+}
+function scrapKey(phrase) {
+  let text = stripTags(phrase[0]);
+  const m = text.match(/^.*?[.!?](?=\s|$)/);
+  if (m) text = m[0];
+  const words = text.split(' ');
+  let mixed = shuffle(words.map((_, i) => i));
+  for (let k = 0; k < 10 && mixed.every((v, i) => v === i); k++) mixed = shuffle(words.map((_, i) => i));
+  return { text, words, mixed };
+}
+
+// HARD: some prisoners run away when you talk to them
+const RUN_LINES = [
+  ["Questions? No way! You can't catch me!", 'Pertanyaan? Tidak mau! Kamu tidak bisa menangkapku!'],
+  ['Talk to you? Ha! Catch me first, Warden!', 'Bicara denganmu? Ha! Tangkap aku dulu, Sipir!'],
+  ["I'm not telling you anything! Bye bye!", 'Aku tidak akan bilang apa-apa! Dadah!'],
+];
+const CAUGHT_LINES = [
+  ["OK, OK! You caught me. I'm so tired...", 'Oke, oke! Kamu menangkapku. Aku capek sekali...'],
+  ['Phew... you are fast, Warden. Fine, I will talk.', 'Fiuh... kamu cepat, Sipir. Baiklah, aku akan bicara.'],
+  ["Stop, stop! I can't run anymore. What do you want?", 'Berhenti, berhenti! Aku tidak kuat lari lagi. Kamu mau apa?'],
+];
 
 const LETTER_FILL = [
   ['The food here is terrible.', 'Makanan di sini parah.'],
@@ -486,65 +518,450 @@ function archiveKey(s, cm) {
   return { word: v.toUpperCase(), hint: v === 'bald' ? 'botak' : ID_COLOR[v], field: 'Hair', value: v };
 }
 
-/* ---------- map ---------- */
-// # wall  . concrete  , grass  = cafeteria  _ library wood  o office carpet  D door
-// B bars  b bed  T table  S shelf  W desk  K kitchen counter  N bench  H hoop
-const MAP = [
-  '##############################',
-  '#b..#b..#b..#b..#,,,,,,,,,H,,#',
-  '#...#...#...#...#,NN,,,,,,,,,#',
-  '#...#...#...#...#,,,,,,,,,,,,#',
-  '#BDB#BDB#BDB#BDB#,,,,,,,,,,,,#',
-  '#...............#,,,,,,,,,,,,#',
-  '#...............D,,,,,,,,,,NN#',
-  '#...............#,,,,,,,,,,,,#',
-  '#...............#,,,,,,,,,,,,#',
-  '#####DD######DD###DD#####DD###',
-  '#===========#__SS___S#Soooooo#',
-  '#=TTT===TTT=#________#ooooooo#',
-  '#===========#_SS__SS_#oWWWooo#',
-  '#=TTT===TTT=D________#ooooooo#',
-  '#===========#_SS__SS_Dooooooo#',
-  '#KKKK=======#________#ooooooo#',
-  '#===========#__TT____#ooooooS#',
-  '##############################',
-];
+/* ---------- maps ---------- */
+// # wall  . concrete  , grass  = cafeteria  _ library wood  o office carpet  - white tiles  D door
+// B bars  b bed  T table  S shelf  W desk  K counter  N bench  H hoop
+// L washing machine  M hospital bed  G generator  C crate  X locked door (keypad)
+const MAPS = {
+  small: {
+    grid: [
+      '##############################',
+      '#b..#b..#b..#b..#,,,,,,,,,H,,#',
+      '#...#...#...#...#,NN,,,,,,,,,#',
+      '#...#...#...#...#,,,,,,,,,,,,#',
+      '#BDB#BDB#BDB#BDB#,,,,,,,,,,,,#',
+      '#...............#,,,,,,,,,,,,#',
+      '#...............D,,,,,,,,,,NN#',
+      '#...............#,,,,,,,,,,,,#',
+      '#...............#,,,,,,,,,,,,#',
+      '#####DD######DD###DD#####DD###',
+      '#===========#__SS___S#Soooooo#',
+      '#=TTT===TTT=#________#ooooooo#',
+      '#===========#_SS__SS_#oWWWooo#',
+      '#=TTT===TTT=D________#ooooooo#',
+      '#===========#_SS__SS_Dooooooo#',
+      '#KKKK=======#________#ooooooo#',
+      '#===========#__TT____#ooooooS#',
+      '##############################',
+    ],
+    // where prisoners can stand (tile coords), spread over the rooms
+    spawns: [
+      [2, 2], [6, 2], [10, 2], [14, 2],         // cells
+      [4, 6], [12, 7], [8, 8],                  // corridor
+      [20, 4], [25, 3], [22, 7],                // yard
+      [2, 12], [8, 14], [5, 16],                // cafeteria
+      [16, 11], [19, 13], [14, 15],             // library
+    ],
+    evSpots: {
+      letter: [[3, 3], [7, 3], [11, 3], [15, 3]],
+      laundry: [[10, 15], [7, 12]],
+      cctv: [[15, 5]],
+      archive: [[20, 11]],
+    },
+    // light sources (tile coords). c = RGB colour, a = strength
+    lights: [
+      { tx: 2.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 6.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 10.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 14.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 4, ty: 6.2, r: 175, c: [190, 215, 255], a: 0.85 },
+      { tx: 12.5, ty: 6.6, r: 175, c: [190, 215, 255], a: 0.85, flicker: true },
+      { tx: 3.5, ty: 12.3, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 9, ty: 14.2, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 16.5, ty: 11.5, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 17.5, ty: 15.4, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 25.6, ty: 12.4, r: 150, c: [255, 190, 110], a: 0.95 },
+      { tx: 25.5, ty: 15.4, r: 120, c: [255, 190, 110], a: 0.7 },
+      { tx: 28.2, ty: 1.3, r: 230, c: [200, 220, 255], a: 0.55, fixture: 'flood' },
+    ],
+    yard: { x0: 17, y0: 1, x1: 29, y1: 9 },   // tiles, outdoors (rain)
+    windows: [2, 6, 10, 14],                  // barred moon windows in the top wall (tile x)
+    desk: { x: 23, y: 12, w: 3 },             // the warden's desk (W tiles)
+    start: [25.5, 14.7],
+    beacon: [8.5, 5.2],                       // red alarm light
+    searchlights: 1,
+    rooms: [
+      { en: 'CELL BLOCK', id: 'Blok sel', x0: 1, y0: 1, x1: 16, y1: 9 },
+      { en: 'YARD', id: 'Halaman', x0: 17, y0: 1, x1: 29, y1: 9 },
+      { en: 'CAFETERIA', id: 'Kantin', x0: 1, y0: 10, x1: 12, y1: 17 },
+      { en: 'LIBRARY', id: 'Perpustakaan', x0: 12, y0: 10, x1: 21, y1: 17 },
+      { en: 'OFFICE', id: 'Kantor', x0: 21, y0: 10, x1: 29, y1: 17 },
+    ],
+    labels: [['CELL BLOCK', 8.5, 8.6], ['YARD', 23, 8.6], ['CAFETERIA', 6.5, 16.7], ['LIBRARY', 19, 16.7], ['OFFICE', 25.5, 10.6]],
+  },
 
-// Where prisoners can stand (tile coords), spread over the rooms
-const SPAWNS = [
-  [2, 2], [6, 2], [10, 2], [14, 2],         // cells
-  [4, 6], [12, 7], [8, 8],                  // corridor
-  [20, 4], [25, 3], [22, 7],                // yard
-  [2, 12], [8, 14], [5, 16],                // cafeteria
-  [16, 11], [19, 13], [14, 15],             // library
-];
+  big: {
+    grid: [
+      '##############################################',
+      '#b..#b..#b..#b..#b..#,,,,,,,,,,,,,,,,,,,H,,,,#',
+      '#...#...#...#...#...#,NN,,,,,,,,,,,,,,,,,,,,,#',
+      '#...#...#...#...#...#,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#BDB#BDB#BDB#BDB#BDB#,,,,,,,,,CC,,,,,,,,,,,,,#',
+      '#...................#,,,,,,,,,CC,,,,,,,,,,,,,#',
+      '#...................D,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#,,,,,,,,,,,,,,,,,,,,,NN,#',
+      '#...................#,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#####DD#######DD#####,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#,,,,NN,,,,,,,,,,,,,,,,,,#',
+      '#...................D,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '####DD########D########D#######DD########D####',
+      '#KK===KKKK#LLL-LLL#M--M--MS#SS___SS_S#.......#',
+      '#=========#-------#--------#_________#..GG...#',
+      '#=TTT=TTT=#-------#--------#_SS___SS_#..GG...#',
+      '#=========#-NN----#--------#_________#.......#',
+      '#=========D-------D--------D_SS___SS_D.......#',
+      '#=TTT=TTT=#-------#M--M----#_________#.......#',
+      '#=========#-----NN#--------#___TT____#.....CC#',
+      '#=========#-------#-------S#_________#.....CC#',
+      '###D#################D#############D#####D####',
+      '#...............D.........#SS__SS#ooooooooooo#',
+      '#...............#.CC...KK.#______#ooooWWWoooo#',
+      '#BDB#BDB#BDB#BDB#.........#______Xooooooooooo#',
+      '#...#...#...#...#.KK...CC.#_SS_SS#ooooooooooo#',
+      '#...#...#...#...#.........#______#ooooooooooo#',
+      '#b..#b..#b..#b..#CC.......#SS____#SoooooooooS#',
+      '##############################################',
+    ],
+    spawns: [
+      [2, 2], [6, 2], [10, 2], [14, 2], [18, 2],     // cell block A
+      [4, 6], [12, 7], [17, 5],                      // corridor A
+      [24, 4], [36, 3], [27, 9], [40, 9], [33, 7],   // yard
+      [8, 11], [16, 11],                             // hallway
+      [2, 17], [8, 20],                              // cafeteria
+      [14, 18],                                      // laundry
+      [20, 17], [25, 20],                            // infirmary
+      [29, 17], [34, 21],                            // library
+      [39, 20],                                      // power room
+      [6, 24], [2, 27], [10, 27],                    // cell block B
+      [20, 27], [24, 25],                            // workshop
+    ],
+    // locked doors with a keypad. A prisoner with a clue waits behind each one.
+    doors: [{ at: [33, 25], en: 'Records Room', id: 'ruang arsip', spawns: [[30, 24], [28, 27]] }],
+    evSpots: {
+      letter: [[2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [2, 27], [6, 27], [10, 27], [14, 27]],
+      laundry: [[13, 16], [16, 19], [12, 20]],
+      cctv: [[10, 11], [3, 11], [17, 11], [8, 7]],
+      archive: [[29, 25], [31, 27]],
+    },
+    lights: [
+      { tx: 2.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 6.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 10.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 14.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 18.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 5, ty: 6.2, r: 175, c: [190, 215, 255], a: 0.85 },
+      { tx: 15, ty: 6.6, r: 175, c: [190, 215, 255], a: 0.85, flicker: true },
+      { tx: 5, ty: 11, r: 170, c: [190, 215, 255], a: 0.8 },
+      { tx: 15, ty: 11, r: 170, c: [190, 215, 255], a: 0.8 },
+      { tx: 3.5, ty: 15.3, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 7, ty: 19, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 14.5, ty: 17.5, r: 170, c: [205, 235, 255], a: 0.85 },
+      { tx: 21, ty: 16, r: 160, c: [215, 245, 255], a: 0.9 },
+      { tx: 24.5, ty: 19.8, r: 150, c: [215, 245, 255], a: 0.8 },
+      { tx: 30.5, ty: 15.5, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 33.5, ty: 19.6, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 42.5, ty: 18.5, r: 150, c: [255, 165, 90], a: 0.85 },
+      { tx: 4, ty: 23.6, r: 160, c: [190, 215, 255], a: 0.8 },
+      { tx: 12, ty: 23.6, r: 160, c: [190, 215, 255], a: 0.8 },
+      { tx: 2.5, ty: 27.2, r: 95, c: [150, 185, 255], a: 0.55 },
+      { tx: 10.5, ty: 27.2, r: 95, c: [150, 185, 255], a: 0.55 },
+      { tx: 21, ty: 25.5, r: 180, c: [255, 210, 150], a: 0.85 },
+      { tx: 30, ty: 25.5, r: 120, c: [255, 220, 160], a: 0.6 },
+      { tx: 36.6, ty: 24.4, r: 150, c: [255, 190, 110], a: 0.95 },
+      { tx: 42, ty: 27, r: 130, c: [255, 190, 110], a: 0.75 },
+      { tx: 44.2, ty: 1.3, r: 260, c: [200, 220, 255], a: 0.55, fixture: 'flood' },
+      { tx: 32.5, ty: 12.3, r: 150, c: [200, 220, 255], a: 0.5 },
+    ],
+    yard: { x0: 21, y0: 1, x1: 45, y1: 13 },
+    windows: [2, 6, 10, 14, 18],
+    desk: { x: 38, y: 24, w: 3 },
+    start: [39.5, 26.7],
+    beacon: [10, 5.2],
+    searchlights: 2,
+    generator: [40, 15],                             // top-left tile of the 2x2 generator
+    minimap: true,
+    rooms: [
+      { en: 'CELL BLOCK A', id: 'Blok sel A', x0: 1, y0: 1, x1: 20, y1: 9 },
+      { en: 'YARD', id: 'Halaman', x0: 21, y0: 1, x1: 45, y1: 13 },
+      { en: 'HALLWAY', id: 'Lorong', x0: 1, y0: 10, x1: 20, y1: 13 },
+      { en: 'CAFETERIA', id: 'Kantin', x0: 1, y0: 14, x1: 10, y1: 22 },
+      { en: 'LAUNDRY ROOM', id: 'Ruang cuci', x0: 10.5, y0: 14, x1: 18, y1: 22 },
+      { en: 'INFIRMARY', id: 'Ruang kesehatan', x0: 18.5, y0: 14, x1: 27, y1: 22 },
+      { en: 'LIBRARY', id: 'Perpustakaan', x0: 27.5, y0: 14, x1: 37, y1: 22 },
+      { en: 'POWER ROOM', id: 'Ruang generator', x0: 37.5, y0: 14, x1: 45, y1: 22 },
+      { en: 'CELL BLOCK B', id: 'Blok sel B', x0: 1, y0: 23, x1: 16, y1: 29 },
+      { en: 'WORKSHOP', id: 'Bengkel', x0: 16.5, y0: 23, x1: 26, y1: 29 },
+      { en: 'RECORDS ROOM', id: 'Ruang arsip', x0: 27, y0: 23, x1: 33, y1: 29 },
+      { en: 'OFFICE', id: 'Kantor', x0: 33.5, y0: 23, x1: 45, y1: 29 },
+    ],
+    labels: [['CELL BLOCK A', 10, 8.6], ['YARD', 33, 12.6], ['HALLWAY', 10, 12.6], ['CAFETERIA', 5.5, 21.6], ['LAUNDRY', 14.5, 21.6],
+      ['INFIRMARY', 22.5, 21.6], ['LIBRARY', 32.5, 21.6], ['POWER', 41.5, 21.6], ['CELL BLOCK B', 8.5, 23.6], ['WORKSHOP', 21.5, 28.6],
+      ['RECORDS', 30, 28.6], ['OFFICE', 39.5, 28.6]],
+  },
+  huge: {
+    grid: [
+      '################################################################',
+      '#b..#b..#b..#b..#b..#---#--#--#-#,,,,,H,,,,,,,,,,,,,,,,,H,,,,,,#',
+      '#...#...#...#...#...#---#--#--#-#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...#...#...#...#...#-----------#,,,,,,,,,,,,,,,,,,,,,,,,,,,CC,#',
+      '#BDB#BDB#BDB#BDB#BDB#-----------#,,NN,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#-----------#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#--NNN--NN--#,,,,,,,,,,,,,,,,,,,,NN,,,,,,,,#',
+      '#...................D-----------#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...................#-----------#,,,,,,,,,,,,,###,,,,,,,,,,,,,,#',
+      '#...................#-----------#,,,,,,,,,,,,,###,,,,,,,,,,,,,,#',
+      '#####DD#######DD##########D######,,,,,,,,,,,,,###,,,,,,,,,,,,,,#',
+      '#...............................#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...............................D,,,NN,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#...............................#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '######D###########D########D#####,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#____________#ooooooKKK#--------#,,,,,,,,,,,,,,,,,,,,,,,,,NN,,,#',
+      '#_CC______CC_#ooooooooo#--------#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '#____________#oNNNoNNNo#-TT--TT-#,,,,,,,,CC,,,,,,,,,,,,,,,,,,,,#',
+      '#_CC___C_____#ooooooooo#--------#,,,,,,,,CC,,,,,,,,,,,,,,,,,,,,#',
+      '#____________#oNNNoNNNo#--------#,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,#',
+      '######D###########D#########D###########DD#############DD#######',
+      '#..............................................................#',
+      '#..............................................................#',
+      '#..............................................................#',
+      '######D##########D########D#########D##########D##########D#####',
+      '#============#KKK=KKKK#LLL-LLLL#M-M---M-M#___________#.........#',
+      '#============#========#--------#---------#_SSS___SSS_#.........#',
+      '#=TTT===TTT==#========#--------#---------#___________#...GG....#',
+      '#============#==KKKK==#--------#---------#_SSS___SSS_#...GG....#',
+      '#============D========#-NN-----D---------D___________D.........#',
+      '#=TTT===TTT==#========#--------#---------#_SSS___SSS_#.........#',
+      '#============#========#--------#M--M--M--#___________#......CC.#',
+      '#============#KK======#--------#--------S#____TT_____#......CC.#',
+      '######D#####################D##########D###################D####',
+      '#...............#........#...........#......#SS__SS#ooooooooooS#',
+      '#...............X........#...........#......#______#ooooooooooo#',
+      '#...............#........#....CC.....#...CCC#______#ooooWWWoooo#',
+      '#BDB#BDB#BDB#BDB#........#...........#......#_SS_S_#ooooooooooo#',
+      '#...#...#...#...###D###D##...........D......#______Xooooooooooo#',
+      '#...#...#...#...#....#...#.KK....KK..#CC....#______#ooooooooooo#',
+      '#...#...#...#...#....#...#...........#......#______#ooooooooooo#',
+      '#...#...#...#...#....#...#...........#...CC.#______#ooooooooooo#',
+      '#b..#b..#b..#b..#b...#..b#C........CC#...CCC#SS__SS#SoooooooooS#',
+      '################################################################',
+    ],
+    spawns: [
+      [2, 2], [6, 2], [10, 2], [14, 2], [18, 2], [4, 6], [12, 8], [17, 6],   // cell block A
+      [22, 4], [29, 8],                                                    // showers
+      [8, 12], [22, 12],                                                   // hallway
+      [5, 17], [9, 18], [18, 16], [27, 18],                                // gym, chapel, visiting room
+      [36, 7], [44, 4], [52, 12], [58, 9], [39, 15], [50, 17], [60, 17],   // yard
+      [10, 22], [30, 22], [50, 22],                                        // main corridor
+      [6, 26], [5, 31], [17, 30], [27, 31], [36, 28], [47, 27], [47, 31], [55, 30],
+      [8, 35], [2, 40], [10, 40],                                          // cell block B
+      [29, 38], [33, 41], [40, 37],                                        // workshop, storage
+    ],
+    doors: [
+      { at: [51, 38], en: 'Records Room', id: 'ruang arsip', spawns: [[47, 35], [48, 40]] },
+      { at: [16, 35], en: 'Solitary', id: 'sel isolasi', spawns: [[20, 36], [19, 40]] },
+    ],
+    evSpots: {
+      letter: [[3, 3], [7, 3], [11, 3], [15, 3], [19, 3], [2, 39], [6, 39], [10, 39], [14, 39], [23, 41]],
+      laundry: [[24, 28], [29, 27], [27, 32]],
+      cctv: [[3, 12], [16, 12], [30, 12], [25, 22], [45, 22]],
+      archive: [[46, 39], [49, 36]],
+    },
+    lights: [
+      { tx: 2.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 6.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 10.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 14.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 18.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
+      { tx: 5, ty: 6.4, r: 175, c: [190, 215, 255], a: 0.85 },
+      { tx: 15, ty: 6.6, r: 175, c: [190, 215, 255], a: 0.85, flicker: true },
+      { tx: 26, ty: 5, r: 170, c: [210, 240, 255], a: 0.8 },
+      { tx: 6, ty: 12, r: 170, c: [190, 215, 255], a: 0.8 },
+      { tx: 16, ty: 12, r: 170, c: [190, 215, 255], a: 0.8 },
+      { tx: 26, ty: 12, r: 170, c: [190, 215, 255], a: 0.8 },
+      { tx: 6.5, ty: 17, r: 170, c: [255, 220, 170], a: 0.85 },
+      { tx: 18.5, ty: 17, r: 160, c: [255, 190, 110], a: 0.9 },
+      { tx: 28, ty: 17, r: 150, c: [210, 240, 255], a: 0.8 },
+      { tx: 8, ty: 22, r: 170, c: [190, 215, 255], a: 0.75 },
+      { tx: 22, ty: 22, r: 170, c: [190, 215, 255], a: 0.75 },
+      { tx: 36, ty: 22, r: 170, c: [190, 215, 255], a: 0.75 },
+      { tx: 50, ty: 22, r: 170, c: [190, 215, 255], a: 0.75 },
+      { tx: 4, ty: 27, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 9, ty: 31, r: 175, c: [255, 205, 140], a: 0.9 },
+      { tx: 18, ty: 27, r: 165, c: [255, 205, 140], a: 0.85 },
+      { tx: 27, ty: 28, r: 165, c: [210, 240, 255], a: 0.85 },
+      { tx: 36, ty: 28, r: 165, c: [210, 240, 255], a: 0.85 },
+      { tx: 47, ty: 27, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 47, ty: 31, r: 150, c: [255, 220, 150], a: 0.85 },
+      { tx: 60, ty: 26, r: 150, c: [255, 165, 90], a: 0.85 },
+      { tx: 4, ty: 35, r: 160, c: [190, 215, 255], a: 0.8 },
+      { tx: 12, ty: 35, r: 160, c: [190, 215, 255], a: 0.8 },
+      { tx: 2.5, ty: 40, r: 95, c: [150, 185, 255], a: 0.55 },
+      { tx: 10.5, ty: 40, r: 95, c: [150, 185, 255], a: 0.55 },
+      { tx: 20.5, ty: 35.5, r: 120, c: [255, 90, 70], a: 0.55 },
+      { tx: 31, ty: 37, r: 180, c: [255, 210, 150], a: 0.85 },
+      { tx: 41, ty: 38, r: 120, c: [255, 210, 150], a: 0.6 },
+      { tx: 47.5, ty: 38, r: 120, c: [255, 220, 160], a: 0.6 },
+      { tx: 55, ty: 35.5, r: 150, c: [255, 190, 110], a: 0.95 },
+      { tx: 60, ty: 40, r: 130, c: [255, 190, 110], a: 0.75 },
+      { tx: 62.2, ty: 1.3, r: 260, c: [200, 220, 255], a: 0.55, fixture: 'flood' },
+      { tx: 40, ty: 18.8, r: 150, c: [200, 220, 255], a: 0.5 },
+      { tx: 55, ty: 18.8, r: 150, c: [200, 220, 255], a: 0.5 },
+      { tx: 47, ty: 11.4, r: 140, c: [200, 220, 255], a: 0.5 },
+    ],
+    yard: { x0: 33, y0: 1, x1: 63, y1: 20 },
+    windows: [2, 6, 10, 14, 18],
+    desk: { x: 56, y: 36, w: 3 },
+    start: [57.5, 39.7],
+    beacon: [10, 6.5],
+    searchlights: 3,
+    generator: [57, 27],
+    minimap: true,
+    rooms: [
+      { en: 'CELL BLOCK A', id: 'Blok sel A', x0: 1, y0: 1, x1: 20, y1: 10 },
+      { en: 'SHOWERS', id: 'Kamar mandi', x0: 20.5, y0: 1, x1: 32, y1: 10 },
+      { en: 'HALLWAY', id: 'Lorong', x0: 1, y0: 11, x1: 32, y1: 14 },
+      { en: 'GYM', id: 'Ruang olahraga', x0: 1, y0: 15, x1: 13, y1: 20 },
+      { en: 'CHAPEL', id: 'Kapel', x0: 13.5, y0: 15, x1: 23, y1: 20 },
+      { en: 'VISITING ROOM', id: 'Ruang kunjungan', x0: 23.5, y0: 15, x1: 32, y1: 20 },
+      { en: 'YARD', id: 'Halaman', x0: 33, y0: 1, x1: 63, y1: 20 },
+      { en: 'MAIN CORRIDOR', id: 'Koridor utama', x0: 1, y0: 21, x1: 63, y1: 24 },
+      { en: 'CAFETERIA', id: 'Kantin', x0: 1, y0: 25, x1: 13, y1: 33 },
+      { en: 'KITCHEN', id: 'Dapur', x0: 13.5, y0: 25, x1: 22, y1: 33 },
+      { en: 'LAUNDRY ROOM', id: 'Ruang cuci', x0: 22.5, y0: 25, x1: 31, y1: 33 },
+      { en: 'INFIRMARY', id: 'Ruang kesehatan', x0: 31.5, y0: 25, x1: 41, y1: 33 },
+      { en: 'LIBRARY', id: 'Perpustakaan', x0: 41.5, y0: 25, x1: 53, y1: 33 },
+      { en: 'POWER ROOM', id: 'Ruang generator', x0: 53.5, y0: 25, x1: 63, y1: 33 },
+      { en: 'CELL BLOCK B', id: 'Blok sel B', x0: 1, y0: 34, x1: 16, y1: 43 },
+      { en: 'SOLITARY', id: 'Sel isolasi', x0: 16.5, y0: 34, x1: 25, y1: 43 },
+      { en: 'WORKSHOP', id: 'Bengkel', x0: 25.5, y0: 34, x1: 37, y1: 43 },
+      { en: 'STORAGE', id: 'Gudang', x0: 37.5, y0: 34, x1: 44, y1: 43 },
+      { en: 'RECORDS ROOM', id: 'Ruang arsip', x0: 44.5, y0: 34, x1: 51, y1: 43 },
+      { en: 'OFFICE', id: 'Kantor', x0: 51.5, y0: 34, x1: 63, y1: 43 },
+    ],
+    labels: [['CELL BLOCK A', 10, 9.6], ['SHOWERS', 26, 9.6], ['HALLWAY', 16, 13.6], ['GYM', 6.5, 19.6], ['CHAPEL', 18.5, 14.8],
+      ['VISITING', 27.5, 19.6], ['YARD', 47, 19.6], ['CAFETERIA', 6.5, 32.6], ['KITCHEN', 18, 31.6], ['LAUNDRY', 27, 32.6],
+      ['INFIRMARY', 36, 32.6], ['LIBRARY', 47.5, 29.6], ['POWER', 58, 30.2], ['CELL BLOCK B', 8, 36.6], ['SOLITARY', 20.5, 37.6],
+      ['WORKSHOP', 31, 42.6], ['STORAGE', 41, 34.6], ['RECORDS', 47.5, 41.6], ['OFFICE', 57.5, 42.6]],
+  },
+};
 
-// Light sources (tile coords). c = RGB colour, a = strength
-const LIGHTS = [
-  { tx: 2.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
-  { tx: 6.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
-  { tx: 10.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
-  { tx: 14.5, ty: 1.6, r: 105, c: [150, 185, 255], a: 0.62 },
-  { tx: 4, ty: 6.2, r: 175, c: [190, 215, 255], a: 0.85 },
-  { tx: 12.5, ty: 6.6, r: 175, c: [190, 215, 255], a: 0.85, flicker: true },
-  { tx: 3.5, ty: 12.3, r: 175, c: [255, 205, 140], a: 0.9 },
-  { tx: 9, ty: 14.2, r: 175, c: [255, 205, 140], a: 0.9 },
-  { tx: 16.5, ty: 11.5, r: 150, c: [255, 220, 150], a: 0.85 },
-  { tx: 17.5, ty: 15.4, r: 150, c: [255, 220, 150], a: 0.85 },
-  { tx: 25.6, ty: 12.4, r: 150, c: [255, 190, 110], a: 0.95 },
-  { tx: 25.5, ty: 15.4, r: 120, c: [255, 190, 110], a: 0.7 },
-  { tx: 28.2, ty: 1.3, r: 230, c: [200, 220, 255], a: 0.55, fixture: 'flood' },
-];
-const YARD = { x0: 17, y0: 1, x1: 29, y1: 9 };   // tiles, outdoors (rain)
-const WINDOWS = [2, 6, 10, 14];                  // barred moon windows in the top wall (tile x)
+// the current map (swapped by useMap when a level starts)
+let MAPDEF, MAP, SPAWNS, LIGHTS, YARD, WINDOWS, MAPKEY;
+function useMap(key) {
+  MAPKEY = key;
+  MAPDEF = MAPS[key];
+  MAP = MAPDEF.grid.slice();          // copy: doors can be opened during play
+  SPAWNS = MAPDEF.spawns; LIGHTS = MAPDEF.lights; YARD = MAPDEF.yard; WINDOWS = MAPDEF.windows;
+}
+useMap('small');
 
+/* ---------- levels ----------
+   tier 'easy'   = small prison, Day 1-4
+   tier 'medium' = big prison with a minimap, a locked door (number code)
+                   and a power cut (fix the generator)                    */
 const LEVELS = [
-  { suspects: 4, clues: 3, extras: 1, evidence: 1, time: 120, notChance: 0,    relChance: 0,    liar: false,
+  { tier: 'easy', day: 1, map: 'small', suspects: 4, clues: 3, extras: 1, evidence: 1, time: 120, notChance: 0,    relChance: 0,    liar: false,
     quiz: ['vocab', 'grammar', 'picture', 'odd'] },
-  { suspects: 6, clues: 4, extras: 2, evidence: 2, time: 130, notChance: 0.25, relChance: 0.35, liar: false,
+  { tier: 'easy', day: 2, map: 'small', suspects: 6, clues: 4, extras: 2, evidence: 2, time: 130, notChance: 0.25, relChance: 0.35, liar: false,
     quiz: ['vocab', 'grammar', 'order', 'picture', 'listen', 'odd'] },
-  { suspects: 8, clues: 5, extras: 2, evidence: 2, time: 130, notChance: 0.35, relChance: 0.5,  liar: false,
+  { tier: 'easy', day: 3, map: 'small', suspects: 8, clues: 5, extras: 2, evidence: 2, time: 130, notChance: 0.35, relChance: 0.5,  liar: false,
     quiz: ['vocab', 'grammar', 'order', 'compare', 'picture', 'diff', 'listen', 'odd'] },
-  { suspects: 8, clues: 5, extras: 1, evidence: 2, time: 150, notChance: 0.3,  relChance: 0.4,  liar: true,
+  { tier: 'easy', day: 4, map: 'small', suspects: 8, clues: 5, extras: 1, evidence: 2, time: 150, notChance: 0.3,  relChance: 0.4,  liar: true,
     quiz: ['grammar', 'order', 'compare', 'picture', 'diff', 'listen'] },
+
+  { tier: 'medium', day: 1, map: 'big', suspects: 8, clues: 5, extras: 3, evidence: 3, time: 210, notChance: 0.3,  relChance: 0.4,  liar: false,
+    keypad: 1, blackout: 1, quiz: ['vocab', 'grammar', 'order', 'compare', 'picture', 'diff', 'listen', 'odd'] },
+  { tier: 'medium', day: 2, map: 'big', suspects: 10, clues: 6, extras: 2, evidence: 3, time: 220, notChance: 0.35, relChance: 0.45, liar: true,
+    keypad: 2, blackout: 2, quiz: ['grammar', 'order', 'compare', 'picture', 'diff', 'listen', 'odd'] },
+  { tier: 'medium', day: 3, map: 'big', suspects: 12, clues: 6, extras: 3, evidence: 3, time: 220, notChance: 0.4,  relChance: 0.5,  liar: true,
+    keypad: 3, blackout: 3, quiz: ['grammar', 'order', 'compare', 'picture', 'diff', 'listen'] },
+
+  // HARD: huge prison, two locked doors, two power cuts, prisoners walk around
+  { tier: 'hard', day: 1, map: 'huge', suspects: 10, clues: 6, extras: 3, evidence: 2, hidden: 2, runners: 1, time: 300, notChance: 0.4,  relChance: 0.5,  liar: true,
+    keypad: [4, 2], blackout: [4, 4], cuts: [2, 5], wander: 0.4, quiz: ['grammar', 'order', 'compare', 'picture', 'diff', 'listen', 'odd'] },
+  { tier: 'hard', day: 2, map: 'huge', suspects: 12, clues: 7, extras: 3, evidence: 2, hidden: 3, runners: 2, time: 300, notChance: 0.4,  relChance: 0.55, liar: true,
+    keypad: [4, 3], blackout: [4, 5], cuts: [2, 5], wander: 0.5, quiz: ['grammar', 'order', 'compare', 'picture', 'diff', 'listen'] },
+  { tier: 'hard', day: 3, map: 'huge', suspects: 14, clues: 7, extras: 3, evidence: 2, hidden: 3, runners: 2, time: 300, notChance: 0.45, relChance: 0.6,  liar: true,
+    keypad: [4, 3], blackout: [5, 5], cuts: [2, 5], wander: 0.65, quiz: ['grammar', 'order', 'compare', 'diff', 'listen'] },
 ];
+const TIERS = {
+  easy: { en: 'EASY', id: 'Mudah', sub: 'Small prison', subId: 'Penjara kecil' },
+  medium: { en: 'MEDIUM', id: 'Sedang', sub: 'Big prison &middot; locked door &middot; power cut', subId: 'Penjara besar, pintu berkode, listrik padam' },
+  hard: { en: 'HARD', id: 'Sulit', sub: 'Huge prison &middot; hidden notes &middot; prisoners run away &middot; 2 locked doors &middot; 2 power cuts',
+    subId: 'Penjara raksasa, catatan tersembunyi, napi kabur, 2 pintu berkode, 2x listrik padam' },
+};
+// a level setting can be one number or a list (one value per door / power cut)
+const nth = (v, i) => (Array.isArray(v) ? v[Math.min(i, v.length - 1)] : v);
+const levelName = (i) => (LEVELS[i].tier === 'easy' ? '' : TIERS[LEVELS[i].tier].en + ' ') + 'DAY ' + LEVELS[i].day;
+
+/* ---------- numbers in words (keypad door) ---------- */
+const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen',
+  'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+function numWord(n) {
+  if (n < 20) return ONES[n];
+  return TENS[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : '');
+}
+// telling the time: "a quarter to eight" = 07:45
+const TIME_WORDS = [[0, "o'clock"], [5, 'five past'], [10, 'ten past'], [15, 'a quarter past'], [20, 'twenty past'], [30, 'half past'],
+  [40, 'twenty to'], [45, 'a quarter to'], [50, 'ten to'], [55, 'five to']];
+function timeWords(h, m) {
+  const w = TIME_WORDS.find((t) => t[0] === m)[1];
+  if (m === 0) return `${ONES[h]} o'clock`;
+  return `${w} ${ONES[m > 30 ? (h % 12) + 1 : h]}`;
+}
+// a 4-digit door code written in English words. Harder levels mix up -teen and -ty, level 4 is a time.
+function makeDoorCode(level) {
+  if (level >= 4) {
+    const h = 1 + rand(12), m = pick(TIME_WORDS)[0];
+    const code = String(h).padStart(2, '0') + String(m).padStart(2, '0');
+    return { code, time: true, words: `The guards change at <b>${timeWords(h, m)}</b>.`, say: timeWords(h, m),
+      tip: '<b>past</b> = after, <b>to</b> = before. <b>a quarter</b> = 15 minutes, <b>half</b> = 30 minutes. Example: <b>half past six</b> = 06:30 &rarr; <b>0630</b>.',
+      tipId: 'past = lewat, to = kurang. a quarter = 15 menit, half = 30 menit. Tulis jamnya dengan 4 angka.' };
+  }
+  if (level <= 1) {
+    const d = [1 + rand(9), rand(10), rand(10), rand(10)];
+    return { code: d.join(''), words: d.map((x) => ONES[x]).join(' &ndash; '), say: d.map((x) => ONES[x]).join(', '),
+      tip: 'Each word is one number.', tipId: 'Setiap kata adalah satu angka.' };
+  }
+  const tricky = () => (Math.random() < 0.5 ? 13 + rand(7) : (3 + rand(7)) * 10);   // 13-19 or 30-90
+  const normal = () => 21 + rand(78);
+  const a = level >= 3 ? tricky() : normal(), b = tricky();
+  const parts = Math.random() < 0.5 ? [a, b] : [b, a];
+  return { code: parts.map((x) => String(x).padStart(2, '0')).join(''), words: parts.map(numWord).join(', '), say: parts.join(', '),
+    tip: '<b>-teen</b> = 13 to 19 (thirteen = 13). <b>-ty</b> = 20, 30, 40... (thirty = 30).', tipId: 'Dua angka, masing-masing dua digit.' };
+}
+
+/* ---------- generator instructions (power cut) ---------- */
+const LEVER_COLORS = { red: ['#e04a3a', 'merah'], blue: ['#3a7be0', 'biru'], green: ['#3cb35a', 'hijau'], yellow: ['#f0c419', 'kuning'] };
+function makeLeverTask(level) {
+  const [a, b, c, d] = shuffle(Object.keys(LEVER_COLORS));
+  const I = (x) => LEVER_COLORS[x][1];
+  const T = [
+    { en: `First, pull the <b>${a}</b> lever. Then pull the <b>${b}</b> lever. Finally, pull the <b>${c}</b> lever.`,
+      id: `Pertama, tarik tuas ${I(a)}. Lalu tarik tuas ${I(b)}. Terakhir, tarik tuas ${I(c)}.` },
+    { en: `Pull the <b>${b}</b> lever <b>after</b> the <b>${a}</b> lever. Pull the <b>${c}</b> lever <b>last</b>. Don't touch the <b>${d}</b> lever!`,
+      id: `Tarik tuas ${I(b)} setelah tuas ${I(a)}. Tarik tuas ${I(c)} paling akhir. Jangan sentuh tuas ${I(d)}!` },
+    { en: `Pull the <b>${c}</b> lever <b>last</b>. <b>Before</b> that, pull the <b>${b}</b> lever. But the <b>${a}</b> lever must be <b>first</b>. Don't touch the <b>${d}</b> lever!`,
+      id: `Tarik tuas ${I(c)} paling akhir. Sebelumnya, tarik tuas ${I(b)}. Tapi tuas ${I(a)} harus yang pertama. Jangan sentuh tuas ${I(d)}!` },
+    { en: `<b>Before</b> you pull the <b>${b}</b> lever, pull the <b>${a}</b> one. Pull the <b>${c}</b> lever <b>after</b> the <b>${b}</b> one. Don't touch the <b>${d}</b> lever!`,
+      id: `Sebelum menarik tuas ${I(b)}, tarik tuas ${I(a)}. Tarik tuas ${I(c)} setelah tuas ${I(b)}. Jangan sentuh tuas ${I(d)}!` },
+  ];
+  if (level >= 4) {
+    const H = level === 4 ? [
+      { en: `The <b>${b}</b> lever is <b>second</b>. Pull the <b>${a}</b> lever <b>first</b>. Pull the <b>${d}</b> lever <b>last</b>, and the <b>${c}</b> lever <b>third</b>.`,
+        id: `Tuas ${I(b)} yang kedua. Tarik tuas ${I(a)} pertama. Tarik tuas ${I(d)} terakhir, dan tuas ${I(c)} ketiga.` },
+      { en: `Start with the <b>${a}</b> lever. The <b>${c}</b> lever comes <b>after</b> the <b>${b}</b> lever. The <b>${d}</b> lever is the <b>last</b> one.`,
+        id: `Mulai dengan tuas ${I(a)}. Tuas ${I(c)} setelah tuas ${I(b)}. Tuas ${I(d)} yang terakhir.` },
+    ] : [
+      { en: `Pull the <b>${b}</b> lever <b>before</b> the <b>${c}</b> lever, but <b>after</b> the <b>${a}</b> lever. The <b>${d}</b> lever is the <b>last</b> one.`,
+        id: `Tarik tuas ${I(b)} sebelum tuas ${I(c)}, tapi setelah tuas ${I(a)}. Tuas ${I(d)} yang terakhir.` },
+      { en: `<b>Don't</b> start with the <b>${b}</b> lever: start with the <b>${a}</b> one. Pull the <b>${d}</b> lever <b>after</b> the <b>${c}</b> lever, and the <b>${c}</b> lever <b>after</b> the <b>${b}</b> lever.`,
+        id: `Jangan mulai dengan tuas ${I(b)}: mulai dengan tuas ${I(a)}. Tarik tuas ${I(d)} setelah tuas ${I(c)}, dan tuas ${I(c)} setelah tuas ${I(b)}.` },
+    ];
+    return { ...pick(H), order: [a, b, c, d] };
+  }
+  const t = level <= 1 ? T[0] : level === 2 ? T[1 + rand(2)] : T[2 + rand(2)];
+  return { ...t, order: [a, b, c] };
+}

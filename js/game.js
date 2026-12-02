@@ -4,19 +4,17 @@
    ============================================================ */
 
 const $ = (id) => document.getElementById(id);
-const COLS = MAP[0].length, ROWS = MAP.length, W = COLS * TILE, H = ROWS * TILE;
-const SOLID = new Set('#BbTSWKNH');
-const OPAQUE = new Set('#S');
-const DESK = { x0: 23 * TILE, x1: 26 * TILE, y0: 12 * TILE, y1: 13 * TILE };
+let COLS, ROWS, W, H, DESK;          // set by applyMap()
+const SOLID = new Set('#BbTSWKNHLMGCX');
+const OPAQUE = new Set('#SX');
 const TAU = Math.PI * 2;
 
 const canvas = $('game');
 const ctx = canvas.getContext('2d');
 function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
-const lightCv = makeCanvas(W, H);
-const lctx = lightCv.getContext('2d');
-let mapCv = renderMap(2);
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { mapCv = renderMap(2); });
+let lightCv, lctx, mapCv;
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (COLS) mapCv = renderMap(mapScale()); });
+function mapScale() { return Math.min(2, Math.sqrt(6.5e6 / (W * H))); }
 
 /* ---------- screen + camera ----------
    The canvas fills the whole screen. The camera follows the warden and
@@ -57,13 +55,7 @@ function updateCamera(dt, snap) {
 function worldTransform() { const k = DPR * ZOOM; ctx.setTransform(k, 0, 0, k, -cam.x * k, -cam.y * k); }
 function screenTransform() { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
 
-const ROOMS = [
-  { en: 'CELL BLOCK', id: 'Blok sel', x0: 1, y0: 1, x1: 16, y1: 9 },
-  { en: 'YARD', id: 'Halaman', x0: 17, y0: 1, x1: 29, y1: 9 },
-  { en: 'CAFETERIA', id: 'Kantin', x0: 1, y0: 10, x1: 12, y1: 17 },
-  { en: 'LIBRARY', id: 'Perpustakaan', x0: 12, y0: 10, x1: 21, y1: 17 },
-  { en: 'OFFICE', id: 'Kantor', x0: 21, y0: 10, x1: 29, y1: 17 },
-];
+let ROOMS = [];
 let roomNow = null, roomTimer = 0;
 function roomAt(e) {
   const tx = e.x / TILE, ty = (e.y - 4) / TILE;
@@ -104,14 +96,18 @@ const G = {
   flash: 0,
   storm: { next: 4, second: 0 },
   ambT: 3, stepT: 0, beatT: 0,
+  power: true,          // false during a power cut (Medium)
+  bo: { pending: false, done: false },
+  doors: [],           // locked keypad doors (Medium / Hard)
+  mapDirty: false,      // the map was changed (door opened): reload it next level
 };
 
 /* ---------- save ---------- */
 const SAVE_KEY = 'night-warden-progress';
-let progress = { stars: [0, 0, 0, 0], sound: true, translate: false };
+let progress = { stars: LEVELS.map(() => 0), sound: true, translate: false };
 try {
   const s = JSON.parse(localStorage.getItem(SAVE_KEY));
-  if (s && Array.isArray(s.stars)) { progress = Object.assign(progress, s); while (progress.stars.length < LEVELS.length) progress.stars.push(0); }
+  if (s && Array.isArray(s.stars)) { progress = Object.assign(progress, s); while (progress.stars.length < LEVELS.length) progress.stars.push(0); progress.stars = progress.stars.map((x) => x || 0); }
 } catch (e) { /* ignore */ }
 function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(progress)); } catch (e) { /* ignore */ } }
 G.translate = !!progress.translate;
@@ -201,6 +197,20 @@ const Sound = {
   clank() { this.burst(0.35, 'bandpass', 500 + Math.random() * 300, 0.09, 0, 9); this.tone(140, 0.3, 'triangle', 0.025); },
   door() { this.burst(0.8, 'lowpass', 300, 0.12, 0, 1, 0.01); this.tone(70, 0.5, 'sine', 0.06); },
   buzz() { this.tone(100, 0.25, 'sawtooth', 0.012); },
+  powerDown() {
+    this.tone(220, 1.6, 'sawtooth', 0.06, 0, 30);
+    this.burst(0.5, 'lowpass', 400, 0.4, 0, 1, 0.005);
+    this.tone(60, 0.5, 'square', 0.05, 0.05, 40);
+  },
+  powerUp() {
+    this.tone(40, 1.4, 'sawtooth', 0.05, 0, 180);
+    this.tone(90, 1.2, 'square', 0.02, 0.4, 120);
+    [523, 784, 1046].forEach((f, i) => this.tone(f, 0.18, 'triangle', 0.06, 1.1 + i * 0.1));
+  },
+  lever() { this.burst(0.12, 'bandpass', 700, 0.25, 0, 3); this.tone(120, 0.12, 'square', 0.04); },
+  beep() { this.tone(1180, 0.06, 'square', 0.03); },
+  glint() { this.tone(1760, 0.12, 'sine', 0.05); this.tone(2637, 0.25, 'sine', 0.045, 0.09); },
+  run() { this.burst(0.35, 'bandpass', 1200, 0.18, 0, 1.2, 0.02); [600, 500, 420].forEach((f, i) => this.tone(f, 0.1, 'square', 0.03, i * 0.08)); },
   heartbeat() { this.tone(62, 0.14, 'sine', 0.22); this.tone(55, 0.14, 'sine', 0.18, 0.2); },
 };
 
@@ -230,6 +240,9 @@ function showScreen(id) {
 function setState(s) {
   G.state = s; G.keys = {};
   joyEnd();
+  const showMm = s === 'play' && !!MAPDEF.minimap;
+  $('minimap').classList.toggle('hidden', !showMm);
+  if (!showMm && mm.big) toggleMinimap(false);
   $('touch').classList.toggle('hidden', !(IS_TOUCH && s === 'play'));
 }
 const stmts = () => G.cs.statements;
@@ -248,13 +261,25 @@ function toast(msg, ms = 2200, bad = false) {
 function renderTitle() {
   const box = $('day-select');
   box.innerHTML = '';
+  let group = null;
   LEVELS.forEach((lv, i) => {
-    const unlocked = i === 0 || progress.stars[i - 1] > 0;
+    if (i === 0 || LEVELS[i - 1].tier !== lv.tier) {
+      const T = TIERS[lv.tier];
+      const head = document.createElement('div');
+      head.className = 'tier-head ' + lv.tier;
+      head.innerHTML = `<b>${T.en}</b> <span>${T.sub}</span><i>${T.id} &middot; ${T.subId}</i>`;
+      box.appendChild(head);
+      group = document.createElement('div');
+      group.className = 'tier-days';
+      box.appendChild(group);
+    }
+    const first = i === 0 || LEVELS[i - 1].tier !== lv.tier;
+    const unlocked = first || progress.stars[i - 1] > 0;
     const b = document.createElement('button');
-    b.className = 'day-btn' + (lv.liar ? ' liar' : '');
+    b.className = 'day-btn ' + lv.tier + (lv.liar ? ' liar' : '');
     b.disabled = !unlocked;
     const st = progress.stars[i] || 0;
-    b.innerHTML = `<span class="d">DAY ${i + 1}</span>
+    b.innerHTML = `<span class="d">DAY ${lv.day}</span>
       <span class="info">${lv.suspects} suspects &middot; ${lv.clues + (lv.liar ? 2 : 0)} clues${lv.liar ? '<br><em>+ one liar!</em>' : ''}</span>
       <span class="st">${unlocked ? [0, 1, 2].map((k) => k < st ? '&#9733;' : '<span class="off">&#9733;</span>').join('') : '&#128274;'}</span>`;
     b.onclick = () => {
@@ -265,7 +290,7 @@ function renderTitle() {
       }
       startLevel(i);
     };
-    box.appendChild(b);
+    group.appendChild(b);
   });
   $('btn-sound').textContent = 'Sound: ' + (progress.sound ? 'ON' : 'OFF');
   $('hud').classList.add('hidden');
@@ -281,16 +306,22 @@ $('btn-sound').onclick = () => {
 function startLevel(i) {
   G.level = i;
   const lv = LEVELS[i];
+  if (MAPKEY !== lv.map || G.mapDirty || !COLS) { useMap(lv.map); applyMap(); G.mapDirty = false; }
+  G.power = true; G.bo = { done: 0, fixedAt: -99 };
+  G.doors = lv.keypad && MAPDEF.doors ? MAPDEF.doors.map((d, k) => {
+    const lvl = nth(lv.keypad, k);
+    return { tx: d.at[0], ty: d.at[1], en: d.en, id: d.id, spawns: d.spawns, locked: true, lvl, code: makeDoorCode(lvl) };
+  }) : [];
   G.cs = generateCase(lv);
   G.found = []; G.foundFrom = {}; G.doubt = new Set();
   G.crossed = new Set(); G.selected = null;
   G.timeLeft = lv.time; G.timeUp = false; G.wrongAnswers = 0;
   G.escapeeNo = String(1000 + rand(9000));
 
-  G.player = { x: 25.5 * TILE, y: 14.7 * TILE, facing: 'up', ang: -Math.PI / 2, walk: 0, moving: false,
+  G.player = { x: MAPDEF.start[0] * TILE, y: MAPDEF.start[1] * TILE, facing: 'up', ang: -Math.PI / 2, walk: 0, moving: false,
     look: { height: 'tall', hair: 'brown', facial: 'mustache', glasses: 'no', hat: 'none', skin: '#e6b48c' } };
 
-  const spots = shuffle(SPAWNS);
+  let spots = shuffle(SPAWNS);
   const names = shuffle(PRISONER_NAMES);
   const intros = shuffle(INTROS), outros = shuffle(OUTROS), flavors = shuffle(FLAVOR), qi = shuffle(QUIZ_INTROS);
   const S = stmts();
@@ -302,13 +333,33 @@ function startLevel(i) {
     if (G.evidence.length >= (lv.evidence || 0)) break;
     const s = S[si];
     if (s.kind !== 'true' || s.type !== 'is') continue;
-    const type = shuffle(Object.keys(EVIDENCE_TYPES)).find((t) => !evUsed.has(t) && EVIDENCE_TYPES[t].ok(s));
+    const type = shuffle(Object.keys(EVIDENCE_TYPES)).find((t) => !evUsed.has(t) && !EVIDENCE_TYPES[t].hidden && EVIDENCE_TYPES[t].ok(s));
     if (!type) continue;
     evUsed.add(type);
-    const [ex, ey] = pick(EVIDENCE_TYPES[type].spots);
+    const [ex, ey] = pick(MAPDEF.evSpots[type]);
     G.evidence.push({ type, clue: si, x: (ex + 0.5) * TILE, y: (ey + 0.6) * TILE, solved: false, phrase: clueOptions(s)[0] });
   }
+  // HARD: torn notes hidden next to furniture, far apart and far from the office
+  if (lv.hidden) {
+    const cand = hideSpots(), used = [];
+    for (const si of shuffle(S.map((_, k) => k))) {
+      if (used.length >= lv.hidden) break;
+      if (S[si].kind !== 'true' || G.evidence.some((e) => e.clue === si)) continue;
+      const spot = cand.find(([x, y]) => used.every(([a, b]) => Math.hypot(a - x, b - y) > 12) &&
+        Math.hypot(x - MAPDEF.start[0], y - MAPDEF.start[1]) > 10 &&
+        !G.evidence.some((e) => Math.hypot(e.x / TILE - x, e.y / TILE - y) < 4));
+      if (!spot) break;
+      used.push(spot);
+      G.evidence.push({ type: 'scrap', hidden: true, found: false, clue: si, x: (spot[0] + 0.5) * TILE, y: (spot[1] + 0.6) * TILE,
+        solved: false, phrase: scrapPhrase(S[si]) });
+    }
+  }
   const evClues = new Set(G.evidence.map((e) => e.clue));
+  // keep prisoners away from the evidence
+  spots = spots.filter(([sx, sy]) => !G.evidence.some((e) => Math.abs(e.x / TILE - 0.5 - sx) < 1.5 && Math.abs(e.y / TILE - 0.6 - sy) < 1.5));
+  // Medium: one prisoner with a clue waits behind the locked door
+  for (const d of G.doors) spots.unshift(pick(d.spawns));
+  const nLocked = G.doors.length;
 
   const order = shuffle(S.map((_, k) => k).filter((k) => !evClues.has(k)));
   const total = order.length + lv.extras;
@@ -327,6 +378,8 @@ function startLevel(i) {
       quizIntro: qi[k % qi.length],
       flavor: flavors[k % flavors.length],
       talked: false, solved: false,
+      wander: !!lv.wander && k >= nLocked && Math.random() < lv.wander, path: null,
+      runner: false, fleeing: false, fled: false,
     };
     if (npc.liar) { npc.intro = pick(LIAR_INTROS); npc.outro = pick(LIAR_OUTROS); }
     if (si != null) {
@@ -341,7 +394,24 @@ function startLevel(i) {
     npc.tx = npc.x; npc.ty = npc.y;
     G.npcs.push(npc);
   }
+  // HARD: some prisoners with a clue run away (not the ones behind locked doors)
+  if (lv.runners) {
+    const can = shuffle(G.npcs.filter((n, k) => k >= nLocked && n.clue != null));
+    can.slice(0, lv.runners).forEach((n) => { n.runner = true; n.wander = false; });
+  }
   showBriefing();
+}
+// places to hide a torn note: floor next to furniture, not in a doorway, not where prisoners stand
+function hideSpots() {
+  const FURN = 'bTSKCLMNW', FLOOR = '.,=_o-', N4 = [[1, 0], [-1, 0], [0, 1], [0, -1]], out = [];
+  for (let y = 1; y < ROWS - 1; y++) for (let x = 1; x < COLS - 1; x++) {
+    if (!FLOOR.includes(MAP[y][x])) continue;
+    if (!N4.some(([dx, dy]) => FURN.includes(MAP[y + dy][x + dx]))) continue;
+    if (N4.some(([dx, dy]) => 'DX'.includes(MAP[y + dy][x + dx]))) continue;
+    if (SPAWNS.some(([a, b]) => Math.abs(a - x) <= 1 && Math.abs(b - y) <= 1)) continue;
+    out.push([x, y]);
+  }
+  return shuffle(out);
 }
 
 function briefingText() {
@@ -365,6 +435,35 @@ function briefingText() {
     en += '<p class="note">&#128064; Some prisoners compare the escapee <b>with themselves</b> ("He is taller than me"). Look at them carefully! Your notebook shows their photo.</p>';
     id += '<p class="note">Beberapa napi membandingkan si buron dengan <b>diri mereka sendiri</b>. Perhatikan penampilan mereka! Foto mereka ada di notebook.</p>';
   }
+  if (lv.tier === 'medium') {
+    en += '<p class="note">&#128506; This prison is <b>big</b>! Use the <b>map</b> in the corner (tap it or press <b>M</b> to make it bigger).</p>';
+    id += '<p class="note">Penjara ini <b>besar</b>! Pakai <b>peta</b> di pojok (ketuk atau tekan M untuk memperbesar).</p>';
+  }
+  if (G.doors.length === 1) {
+    en += '<p class="note">&#128272; The <b>Records Room</b> is locked. A prisoner is inside! The door code is written in <b>English words</b>.</p>';
+    id += '<p class="note"><b>Ruang arsip</b> terkunci. Ada napi di dalamnya! Kode pintunya ditulis dalam <b>kata bahasa Inggris</b>.</p>';
+  } else if (G.doors.length > 1) {
+    const names = G.doors.map((d) => `<b>${d.en}</b>`).join(' and '), namesId = G.doors.map((d) => `<b>${d.id}</b>`).join(' dan ');
+    en += `<p class="note">&#128272; ${G.doors.length} rooms are locked: ${names}. A prisoner waits in each one! One code is a <b>time</b> (&ldquo;a quarter past six&rdquo;).</p>`;
+    id += `<p class="note">${G.doors.length} ruangan terkunci: ${namesId}. Di tiap ruangan ada napi! Salah satu kodenya berupa <b>jam</b>.</p>`;
+  }
+  if (lv.hidden) {
+    en += `<p class="note">&#128294; <b>${lv.hidden} torn notes</b> are hidden around the prison. They do <b>not</b> sparkle! Walk close to beds, shelves, tables and boxes, and point your flashlight at them.</p>`;
+    id += `<p class="note"><b>${lv.hidden} sobekan catatan</b> tersembunyi di penjara. Catatan itu <b>tidak</b> berkilau! Berjalanlah dekat kasur, rak, meja, dan kotak, lalu sorotkan senter ke sana.</p>`;
+  }
+  if (lv.runners) {
+    en += '<p class="note warn">&#127939; Some prisoners <b>run away</b> when you ask them questions. <b>Chase them</b> and catch them! The red dot on your map shows where they run.</p>';
+    id += '<p class="note warn">Beberapa napi <b>kabur</b> saat kamu bertanya. <b>Kejar</b> dan tangkap mereka! Titik merah di petamu menunjukkan ke mana mereka lari.</p>';
+  }
+  if (lv.wander) {
+    en += '<p class="note">&#128694; Some prisoners <b>walk around</b> the prison. Your map only shows prisoners <b>near you</b>.</p>';
+    id += '<p class="note">Beberapa napi <b>berjalan-jalan</b> di penjara. Petamu hanya menunjukkan napi yang <b>dekat denganmu</b>.</p>';
+  }
+  if (lv.blackout) {
+    const many = (lv.cuts || [2]).length > 1;
+    en += `<p class="note warn">&#9889; The storm is very strong tonight. If the <b>power goes out</b>${many ? ' (it can happen <b>more than once</b>!)' : ''}, go to the <b>Power Room</b> and fix the generator. Your computer needs power!</p>`;
+    id += `<p class="note warn">Badai sangat kuat malam ini. Kalau <b>listrik padam</b>${many ? ' (bisa terjadi <b>lebih dari sekali</b>!)' : ''}, pergi ke <b>ruang generator</b> dan perbaiki generatornya. Komputermu butuh listrik!</p>`;
+  }
   if (lv.liar) {
     en += '<p class="note warn">&#9888; Be careful: <b>one prisoner is a liar!</b> If two clues don\'t agree, a third clue will tell you who is honest. Click a clue in the line-up to mark it as a lie.</p>';
     id += '<p class="note warn">Hati-hati: <b>satu napi berbohong!</b> Kalau dua petunjuk bertentangan, petunjuk ketiga akan menunjukkan siapa yang jujur. Klik petunjuk di line-up untuk menandainya sebagai bohong.</p>';
@@ -374,7 +473,7 @@ function briefingText() {
 function showBriefing() {
   setState('briefing');
   const bt = briefingText();
-  $('brief-title').innerHTML = `DAY ${G.level + 1} &mdash; 02:00 AM`;
+  $('brief-title').innerHTML = `${levelName(G.level)} &mdash; 02:00 AM`;
   $('brief-text').innerHTML = bt.en;
   $('brief-trans').innerHTML = G.translate ? bt.id : '';
   $('brief-translate').classList.toggle('on', G.translate);
@@ -399,7 +498,7 @@ function beginPlay() {
 }
 
 function updateHud() {
-  $('hud-day').textContent = 'DAY ' + (G.level + 1);
+  $('hud-day').textContent = levelName(G.level);
   $('hud-clues').textContent = G.found.length + '/' + stmts().length;
   const tEl = $('hud-timer');
   tEl.textContent = '⏱ ' + fmtTime(G.timeLeft);
@@ -419,7 +518,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (G.state === 'evidence') {
-    if (/^[1-4]$/.test(key)) { const b = document.querySelectorAll('#ev-body .q-opt')[+key - 1]; if (b) b.click(); return; }
+    if (EV && EV.kind === 'keypad' && !EV.done) {
+      if (/^[0-9]$/.test(key)) { kpPress(key); return; }
+      if (key === 'backspace') { kpPress('<'); return; }
+      if (key === 'enter') { e.preventDefault(); kpPress('OK'); return; }
+    }
+    if (/^[1-4]$/.test(key)) { const b = document.querySelectorAll('#ev-body .q-opt, #ev-body .lever')[+key - 1]; if (b) b.click(); return; }
     if (key === 'e' || key === 'enter' || key === ' ') {
       if (e.target.tagName === 'BUTTON' && key !== 'e') return;
       e.preventDefault();
@@ -433,6 +537,8 @@ window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'BUTTON' && key !== 'e') return; // let buttons handle Enter/Space
     e.preventDefault();
     action();
+  } else if (key === 'm') {
+    if (G.state === 'play' && MAPDEF.minimap) toggleMinimap();
   } else if (key === 'n') {
     if (G.state === 'play') openNotebook();
     else if (G.state === 'notebook') closeNotebook();
@@ -511,15 +617,43 @@ function nearDesk() {
 }
 function nearestEvidence() {
   let best = null, bd = 40;
-  for (const e of G.evidence) { if (e.solved) continue; const d = dist(e, G.player); if (d < bd) { bd = d; best = e; } }
+  for (const e of G.evidence) { if (e.solved || (e.hidden && !e.found)) continue; const d = dist(e, G.player); if (d < bd) { bd = d; best = e; } }
   return best;
+}
+function nearDoor() {
+  return G.doors.find((d) => d.locked && Math.hypot(G.player.x - (d.tx + 0.5) * TILE, G.player.y - 8 - (d.ty + 0.5) * TILE) < 46) || null;
+}
+function nearGenerator() {
+  const g = MAPDEF.generator;
+  if (!g || G.power) return false;
+  return Math.hypot(G.player.x - (g[0] + 1) * TILE, G.player.y - (g[1] + 1.2) * TILE) < 62;
 }
 function interact() {
   const n = nearestNpc();
   if (n) { openDialogue(n); return; }
   const e = nearestEvidence();
   if (e) { openEvidence(e); return; }
-  if (nearDesk()) openConfirm();
+  const dr = nearDoor();
+  if (dr) { openKeypad(dr); return; }
+  if (nearGenerator()) { openGenerator(); return; }
+  if (nearDesk()) {
+    if (!G.power) { Sound.wrong(); toast('No power! Fix the generator in the Power Room.', 2800, true); return; }
+    openConfirm();
+  }
+}
+// Medium / Hard: the storm cuts the power after some clues (lv.cuts, default: after the 2nd clue)
+function checkPowerCut() {
+  const lv = LEVELS[G.level];
+  if (!lv.blackout || !G.power) return;
+  const cuts = lv.cuts || [2];
+  if (G.bo.done < cuts.length && G.found.length >= cuts[G.bo.done] && G.t - G.bo.fixedAt > 25) powerCut();
+}
+function powerCut() {
+  G.bo.done++; G.power = false;
+  G.flash = 1; G.alarmT = 5;
+  Sound.thunder(true); Sound.powerDown();
+  setTimeout(() => Sound.alarm(), 700);
+  toast(G.bo.done > 1 ? 'POWER CUT again! Fix the generator.' : 'POWER CUT! Fix the generator in the Power Room.', 4200, true);
 }
 
 /* ============================================================
@@ -527,6 +661,7 @@ function interact() {
    ============================================================ */
 function buildLines(npc) {
   if (npc.clue == null) return npc.flavor.map(([en, id]) => ({ en, id }));
+  if (npc.runner && !npc.fled && !npc.solved) { const [en, id] = pick(RUN_LINES); return [{ en, id, run: true }]; }
   const [cen, cid] = npc.phrase;
   if (npc.solved) return [{ en: REPEAT[0], id: REPEAT[1] }, { en: cen, id: cid, clue: npc.clue }];
   return [
@@ -741,6 +876,7 @@ function closeDialogue() {
   $('dialogue').classList.add('hidden');
   $('dialogue').classList.remove('quizzing');
   setState('play');
+  if (d.lines.some((l) => l.run)) startFlee(d.npc);
   if (d.newClue) {
     const n = G.found.length, t = stmts().length;
     toast(n >= t ? `All ${t} clues found! Go to your desk in the office.` : `New clue in your notebook! (${n}/${t})`, 2800);
@@ -790,6 +926,7 @@ function openEvidence(ev) {
   EV = { ev, step: 0, key: null, q: null, picked: [], done: false };
   if (ev.type === 'letter') { EV.key = letterKey(s); EV.fill = shuffle(LETTER_FILL).slice(0, 2); }
   else if (ev.type === 'laundry') { EV.key = laundryKey(s); EV.fill = shuffle(LAUNDRY_FILL).slice(0, 3); }
+  else if (ev.type === 'scrap') { EV.key = scrapKey(ev.phrase); }
   else if (ev.type === 'cctv') { EV.key = cctvKey(s); EV.q = makeQuestion(G.level, G.usedQ, ['vocab', 'grammar', 'odd']); }
   else {
     EV.key = archiveKey(s, HEIGHT_CM[G.cs.culprit.height]);
@@ -812,7 +949,9 @@ function openEvidence(ev) {
 function closeEvidence() {
   showScreen(null);
   setState('play');
-  if (EV && EV.done) {
+  if (EV && EV.kind) {
+    if (EV.done) toast(EV.kind === 'keypad' ? `The ${EV.door.en} is open!` : 'The power is back!', 2600);
+  } else if (EV && EV.done) {
     const n = G.found.length, t = stmts().length;
     toast(n >= t ? `All ${t} clues found! Go to your desk in the office.` : `New clue in your notebook! (${n}/${t})`, 2800);
   }
@@ -898,6 +1037,7 @@ function drawCctv(cv, attr, value) {
 }
 
 function renderEvidence() {
+  if (EV.kind) { renderMachine(); return; }
   const ev = EV.ev, k = EV.key, body = $('ev-body');
   body.innerHTML = '';
   const sub = $('ev-sub');
@@ -931,6 +1071,48 @@ function renderEvidence() {
     q.innerHTML = '<b>Which word is missing?</b>' + tr('Kata apa yang hilang?');
     body.appendChild(q);
     if (!EV.done) body.appendChild(evChoices(k.options, k.answer, () => { EV.done = true; renderEvidence(); evSolved(); }, k.exp));
+  } else if (ev.type === 'scrap') {
+    sub.innerHTML = 'You found a torn note! The words are mixed up. Put them in the right order.' + tr('Kamu menemukan sobekan catatan! Kata-katanya teracak. Susun dengan urutan yang benar.');
+    const paper = document.createElement('div');
+    paper.className = 'paper torn';
+    if (EV.done) {
+      paper.innerHTML = `<p class="hand">${k.text}</p>${tr(ev.phrase[1].replace(/<[^>]+>/g, ''))}`;
+      body.appendChild(paper);
+    } else {
+      paper.innerHTML = '<div class="list-title">TORN NOTE</div>';
+      const slots = document.createElement('div'); slots.className = 'q-answer scrap-words';
+      const pool = document.createElement('div'); pool.className = 'q-words scrap-words';
+      const check = document.createElement('button');
+      check.className = 'btn primary q-check';
+      check.textContent = IS_TOUCH ? 'Read the note' : 'Read the note (E)';
+      const draw = () => {
+        slots.innerHTML = ''; pool.innerHTML = '';
+        if (!EV.picked.length) slots.innerHTML = '<span class="muted small">Tap the words in order / Ketuk kata sesuai urutan</span>';
+        EV.picked.forEach((wi, i) => {
+          const b = document.createElement('button');
+          b.className = 'chip on'; b.textContent = k.words[wi];
+          b.onclick = () => { EV.picked.splice(i, 1); Sound.click(); draw(); };
+          slots.appendChild(b);
+        });
+        k.mixed.forEach((wi) => {
+          const b = document.createElement('button');
+          b.className = 'chip'; b.textContent = k.words[wi];
+          b.disabled = EV.picked.includes(wi);
+          b.onclick = () => { EV.picked.push(wi); Sound.blip(); draw(); };
+          pool.appendChild(b);
+        });
+        check.disabled = EV.picked.length !== k.words.length;
+      };
+      check.onclick = () => {
+        const said = EV.picked.map((wi) => k.words[wi]).join(' ');
+        if (said === k.text) { Sound.right(); EV.done = true; renderEvidence(); evSolved(); }
+        else { EV.picked = []; draw(); evWrong(`"${said}" is not right.`); }
+      };
+      EV.check = check;
+      paper.append(slots, pool);
+      body.append(paper, check);
+      draw();
+    }
   } else if (ev.type === 'cctv') {
     sub.innerHTML = 'The security camera saw the escapee last night.' + tr('Kamera keamanan merekam si buron semalam.');
     const screen = document.createElement('div');
@@ -1018,6 +1200,275 @@ function renderEvidence() {
   if (EV.done) showSolved();
 }
 
+/* ============================================================
+   MEDIUM: KEYPAD DOOR + GENERATOR (use the evidence screen)
+   ============================================================ */
+function openMachine(kind, door) {
+  setState('evidence');
+  const lv = LEVELS[G.level];
+  EV = { kind, done: false, typed: '', pulled: [], spoken: false };
+  if (kind === 'keypad') {
+    EV.door = door;
+    EV.key = door.code;
+    EV.listen = door.lvl === 3 && HAS_TTS && progress.sound;
+  } else {
+    EV.key = makeLeverTask(nth(lv.blackout, G.bo.done - 1) || 1);
+  }
+  $('ev-icon').innerHTML = kind === 'keypad' ? '&#128272;' : '&#9889;';
+  $('ev-title').textContent = kind === 'keypad' ? 'LOCKED DOOR' : 'GENERATOR';
+  $('ev-next').classList.add('hidden');
+  $('ev-close').classList.remove('hidden');
+  $('ev-feedback').className = ''; $('ev-feedback').innerHTML = '';
+  renderEvidence();
+  showScreen('screen-evidence');
+  $('screen-evidence').scrollTop = 0;
+  Sound.click();
+  if (EV.listen) setTimeout(() => sayCode(), 350);
+}
+const openKeypad = (door) => openMachine('keypad', door);
+const openGenerator = () => openMachine('generator');
+function sayCode() { if (EV && EV.kind === 'keypad') speak(`The code is: ${EV.key.say}.`); }
+
+function machineDone(msg) {
+  EV.done = true;
+  const fb = $('ev-feedback');
+  fb.className = 'ok';
+  fb.innerHTML = msg;
+  $('ev-next').classList.remove('hidden');
+  $('ev-close').classList.add('hidden');
+}
+
+function kpPress(k) {
+  if (!EV || EV.kind !== 'keypad' || EV.done) return;
+  if (k === 'C') EV.typed = '';
+  else if (k === '<') EV.typed = EV.typed.slice(0, -1);
+  else if (k === 'OK') {
+    if (EV.typed.length < 4) return;
+    if (EV.typed === EV.key.code) {
+      Sound.right(); Sound.door();
+      unlockDoor(EV.door);
+      machineDone(`&#10004; <b>The door is open!</b> &ldquo;${EV.key.time ? EV.key.say : EV.key.words}&rdquo; = <b>${EV.key.code}</b>`);
+      renderMachine();
+      return;
+    }
+    const t = EV.typed;
+    EV.typed = '';
+    renderMachine();
+    evWrong(`<b>${t}</b> is not the code. ${EV.listen ? 'Listen again.' : 'Read the note again.'}`);
+    return;
+  } else if (EV.typed.length < 4) EV.typed += k;
+  Sound.beep();
+  renderMachine();
+}
+function unlockDoor(d) {
+  d.locked = false;
+  MAP[d.ty] = MAP[d.ty].slice(0, d.tx) + 'D' + MAP[d.ty].slice(d.tx + 1);
+  G.mapDirty = true;
+  mapCv = renderMap(mapScale());
+  bakeLights();
+  if (mm.seen) { mm.seen[d.ty * COLS + d.tx] = 0; }
+}
+
+function pullLever(color) {
+  if (!EV || EV.kind !== 'generator' || EV.done || EV.pulled.includes(color)) return;
+  const want = EV.key.order[EV.pulled.length];
+  if (color === want) {
+    EV.pulled.push(color);
+    Sound.lever();
+    if (EV.pulled.length === EV.key.order.length) {
+      G.power = true; G.bo.fixedAt = G.t;
+      Sound.powerUp();
+      machineDone('&#10004; <b>The generator is running. The lights are back on!</b>' + tr('Generator menyala. Lampu menyala lagi!'));
+    }
+  } else {
+    EV.pulled = [];
+    Sound.lever();
+    evWrong('The generator stopped. Read the instructions again and start from the beginning.' + tr('Generator mati. Baca lagi instruksinya dan mulai dari awal.'));
+  }
+  renderMachine();
+}
+
+function renderMachine() {
+  const body = $('ev-body'), sub = $('ev-sub'), k = EV.key;
+  body.innerHTML = '';
+  if (EV.kind === 'keypad') {
+    sub.innerHTML = `The door to the <b>${EV.door.en}</b> is locked. Type the code to open it!` + tr(`Pintu ${EV.door.id} terkunci. Ketik kodenya untuk membukanya!`);
+    const note = document.createElement('div');
+    note.className = 'paper sticky';
+    if (EV.listen) {
+      note.innerHTML = `<div class="list-title">GUARD RADIO &#128251;</div>
+        <p>The guard says the code on the radio. Listen carefully!${tr('Penjaga menyebutkan kode lewat radio. Dengarkan baik-baik!')}</p>`;
+      const play = document.createElement('button');
+      play.className = 'btn small q-play';
+      play.innerHTML = '&#128266; Listen again';
+      play.onclick = () => { Sound.click(); sayCode(); };
+      note.appendChild(play);
+      if (EV.done) note.insertAdjacentHTML('beforeend', `<div class="code-words">${EV.key.words}</div>`);
+    } else {
+      note.innerHTML = k.time
+        ? `<div class="hand">Door code = the time (4 numbers)</div><div class="code-words small">${k.words}</div><div class="hand sign">&mdash; Guard Miller</div>`
+        : `<div class="hand">Door code:</div><div class="code-words">${k.words}</div><div class="hand sign">&mdash; Guard Miller</div>`;
+    }
+    body.appendChild(note);
+    const disp = document.createElement('div');
+    disp.className = 'kp-display' + (EV.done ? ' open' : '');
+    for (let i = 0; i < 4; i++) disp.insertAdjacentHTML('beforeend', `<span>${EV.typed[i] || (EV.done ? k.code[i] : '')}</span>`);
+    body.appendChild(disp);
+    if (!EV.done) {
+      const grid = document.createElement('div');
+      grid.className = 'kp-grid';
+      for (const key of ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK']) {
+        const b = document.createElement('button');
+        b.className = 'kp-key' + (key === 'OK' ? ' ok' : key === 'C' ? ' clr' : '');
+        b.textContent = key;
+        if (key === 'OK') { b.disabled = EV.typed.length < 4; EV.check = b; }
+        b.onclick = () => kpPress(key);
+        grid.appendChild(b);
+      }
+      body.appendChild(grid);
+      const tip = document.createElement('div');
+      tip.className = 'muted small kp-tip';
+      tip.innerHTML = `&#128161; ${k.tip}` + tr(k.tipId);
+      body.appendChild(tip);
+    } else EV.check = null;
+  } else {
+    sub.innerHTML = 'The storm broke the power! Read the instructions and pull the levers in the right order.' + tr('Badai memutus listrik! Baca instruksinya dan tarik tuas dengan urutan yang benar.');
+    const plate = document.createElement('div');
+    plate.className = 'paper plate';
+    plate.innerHTML = `<div class="list-title">GENERATOR &mdash; HOW TO RESTART</div><p>${k.en}</p>${tr(k.id)}`;
+    body.appendChild(plate);
+    const row = document.createElement('div');
+    row.className = 'levers';
+    Object.keys(LEVER_COLORS).forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'lever' + (EV.pulled.includes(c) ? ' pulled' : '');
+      b.style.setProperty('--c', LEVER_COLORS[c][0]);
+      b.setAttribute('aria-label', c + ' lever');
+      b.innerHTML = IS_TOUCH ? '' : `<span class="n">${i + 1}</span>`;
+      b.onclick = () => pullLever(c);
+      row.appendChild(b);
+    });
+    body.appendChild(row);
+    const prog = document.createElement('div');
+    prog.className = 'lever-progress';
+    prog.innerHTML = 'Levers: ' + k.order.map((_, i) => (i < EV.pulled.length ? '&#9679;' : '&#9675;')).join(' ');
+    body.appendChild(prog);
+    EV.check = null;
+  }
+  $('ev-translate').classList.toggle('on', G.translate);
+}
+
+// blinking keypad light and a broken generator on the map
+function drawMachineMarkers() {
+  for (const d of G.doors) {
+    if (!d.locked) continue;
+    const x = (d.tx + 0.85) * TILE, y = (d.ty + 0.35) * TILE;
+    const k = 0.5 + 0.5 * Math.sin(G.t * 5);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = radial(ctx, x, y, 14, '255,60,40', 0.5 * k, 0.5);
+    ctx.beginPath(); ctx.arc(x, y, 14, 0, TAU); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const g = MAPDEF.generator;
+  if (g && !G.power) {
+    const x = (g[0] + 1) * TILE, y = (g[1] + 0.2) * TILE;
+    if (Math.random() < 0.35) {
+      ctx.strokeStyle = `rgba(255,230,120,${0.6 + Math.random() * 0.4})`; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let sx = x - 20 + Math.random() * 40, sy = y + 10 + Math.random() * 30;
+      ctx.moveTo(sx, sy);
+      for (let i = 0; i < 3; i++) { sx += -6 + Math.random() * 12; sy += -7 + Math.random() * 5; ctx.lineTo(sx, sy); }
+      ctx.stroke();
+    }
+    const bob = Math.sin(G.t * 4) * 2;
+    ctx.fillStyle = '#ff5a4a'; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y - 10 + bob, 8, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('!', x, y - 9.5 + bob);
+  }
+}
+
+/* ============================================================
+   MINIMAP (Medium): shows the places you have already seen
+   ============================================================ */
+const MM = 4;   // minimap pixels per tile
+const mm = { cv: $('minimap'), ctx: $('minimap').getContext('2d'), seen: null, base: null, bctx: null, t: 0, big: false };
+const MM_COL = { '#': '#7c8698', D: '#d9b878', X: '#ff8a3a', ',': '#2f5a34', '.': '#3d4552', '=': '#4d4839', _: '#4d3c2b', o: '#4d2c34', '-': '#4a5862' };
+function resetMinimap() {
+  mm.seen = new Uint8Array(COLS * ROWS);
+  mm.rooms = new Set();
+  mm.base = makeCanvas(COLS * MM, ROWS * MM); mm.bctx = mm.base.getContext('2d');
+  mm.cv.width = COLS * MM; mm.cv.height = ROWS * MM;
+  mm.t = 0;
+  toggleMinimap(false);
+}
+function toggleMinimap(force) {
+  mm.big = force === undefined ? !mm.big : force;
+  mm.cv.classList.toggle('big', mm.big);
+  if (force === undefined) Sound.click();
+}
+mm.cv.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); Sound.init(); toggleMinimap(); });
+function mmTile(x, y) {
+  const t = MAP[y][x];
+  mm.bctx.fillStyle = MM_COL[t] || (SOLID.has(t) ? '#262b35' : '#3d4552');
+  mm.bctx.fillRect(x * MM, y * MM, MM, MM);
+}
+const mmSeen = (x, y) => mm.seen[Math.floor(y / TILE) * COLS + Math.floor(x / TILE)];
+function updateMinimap(dt) {
+  if (!MAPDEF.minimap) return;
+  mm.t -= dt;
+  if (mm.t > 0) return;
+  mm.t = 0.12;
+  const p = G.player, px = p.x / TILE, py = (p.y - 8) / TILE, R = 6;
+  // entering a room shows the whole room
+  const r = roomAt(p);
+  if (r && !mm.rooms.has(r)) {
+    mm.rooms.add(r);
+    for (let y = Math.max(0, Math.floor(r.y0) - 1); y <= Math.min(ROWS - 1, Math.ceil(r.y1)); y++) {
+      for (let x = Math.max(0, Math.floor(r.x0) - 1); x <= Math.min(COLS - 1, Math.ceil(r.x1)); x++) {
+        if (!mm.seen[y * COLS + x]) { mm.seen[y * COLS + x] = 1; mmTile(x, y); }
+      }
+    }
+  }
+  for (let y = Math.max(0, Math.floor(py - R)); y <= Math.min(ROWS - 1, Math.ceil(py + R)); y++) {
+    for (let x = Math.max(0, Math.floor(px - R)); x <= Math.min(COLS - 1, Math.ceil(px + R)); x++) {
+      const i = y * COLS + x;
+      if (mm.seen[i] || Math.hypot(x + 0.5 - px, y + 0.5 - py) > R) continue;
+      mm.seen[i] = 1; mmTile(x, y);
+    }
+  }
+  drawMinimap();
+}
+function drawMinimap() {
+  const c = mm.ctx, w = mm.cv.width, h = mm.cv.height;
+  c.clearRect(0, 0, w, h);
+  c.fillStyle = 'rgba(6,9,15,0.9)'; c.fillRect(0, 0, w, h);
+  c.drawImage(mm.base, 0, 0);
+  const dot = (x, y, r, col) => { c.fillStyle = col; c.beginPath(); c.arc(x / TILE * MM, y / TILE * MM, r, 0, TAU); c.fill(); };
+  // your desk
+  c.fillStyle = G.power ? '#f2b33d' : '#7a6a40';
+  c.fillRect(DESK.x0 / TILE * MM, DESK.y0 / TILE * MM, (DESK.x1 - DESK.x0) / TILE * MM, MM);
+  // broken generator
+  const g = MAPDEF.generator;
+  if (g && !G.power && Math.sin(G.t * 8) > -0.3) { c.fillStyle = '#ff3b30'; c.fillRect(g[0] * MM - 1, g[1] * MM - 1, 2 * MM + 2, 2 * MM + 2); }
+  // locked doors
+  for (const d of G.doors) if (d.locked && mm.seen[d.ty * COLS + d.tx]) { c.fillStyle = '#ff8a3a'; c.fillRect(d.tx * MM - 1, d.ty * MM - 1, MM + 2, MM + 2); }
+  // walkers only show up when they are near you
+  const radar = 10 * TILE;
+  if (LEVELS[G.level].wander) { c.strokeStyle = 'rgba(120,200,255,0.25)'; c.lineWidth = 1; c.beginPath(); c.arc(G.player.x / TILE * MM, G.player.y / TILE * MM, radar / TILE * MM, 0, TAU); c.stroke(); }
+  // evidence + prisoners you have seen
+  for (const e of G.evidence) if (!e.solved && (!e.hidden || e.found) && mmSeen(e.x, e.y)) dot(e.x, e.y, 2.2, '#5ad1ff');
+  for (const n of G.npcs) {
+    if (n.fleeing) { if (Math.sin(G.t * 10) > -0.4) dot(n.x, n.y, 3, '#ff4a3a'); continue; }
+    if (n.wander ? dist(n, G.player) > radar : !mmSeen(n.x, n.y)) continue;
+    dot(n.x, n.y, 2.4, n.solved ? '#4cc46a' : n.talked && n.clue == null ? '#8a93a6' : '#f2b33d');
+  }
+  // you
+  const p = G.player;
+  c.strokeStyle = '#000'; c.lineWidth = 1.5;
+  c.beginPath(); c.arc(p.x / TILE * MM, (p.y - 6) / TILE * MM, 3.2, 0, TAU); c.fillStyle = '#fff'; c.fill(); c.stroke();
+}
+
 /* ---------- evidence on the map ---------- */
 function drawEvidenceSprite(e) {
   ctx.save();
@@ -1045,6 +1496,14 @@ function drawEvidenceSprite(e) {
       ctx.fillStyle = '#16191f'; rr(ctx, -12, -27, 24, 18, 2); ctx.fill();
       ctx.fillStyle = `rgba(70,230,120,${0.55 + 0.25 * Math.sin(G.t * 9)})`; ctx.fillRect(-10, -25, 20, 14);
       ctx.fillStyle = 'rgba(0,0,0,0.25)'; for (let i = 0; i < 4; i++) ctx.fillRect(-10, -24 + i * 4, 20, 1);
+      break;
+    case 'scrap':
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(0, 0, 10, 2.5, 0, 0, TAU); ctx.fill();
+      ctx.rotate(0.35);
+      ctx.fillStyle = '#e8dfc6'; ctx.beginPath(); ctx.moveTo(-7, -8); ctx.lineTo(2, -9); ctx.lineTo(0, -5); ctx.lineTo(3, -1); ctx.lineTo(-6, 0); ctx.fill();
+      ctx.rotate(-0.7);
+      ctx.fillStyle = '#d9cfb2'; ctx.beginPath(); ctx.moveTo(1, -6); ctx.lineTo(9, -7); ctx.lineTo(8, 0); ctx.lineTo(2, 1); ctx.lineTo(4, -3); ctx.fill();
+      ctx.fillStyle = 'rgba(40,50,100,0.6)'; ctx.fillRect(-5, -6, 5, 0.8); ctx.fillRect(3, -4, 4, 0.8);
       break;
     case 'archive':
       ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(0, 0, 11, 3, 0, 0, TAU); ctx.fill();
@@ -1267,9 +1726,15 @@ function finish(chosen) {
     ul.appendChild(li);
   });
 
-  const last = G.level >= LEVELS.length - 1;
-  $('res-next').classList.toggle('hidden', !correct || last);
-  if (correct && last) $('res-text').insertAdjacentHTML('beforeend', `<br><br><b>You finished all ${LEVELS.length} days! You are the best warden in town.</b>`);
+  const lvNow = LEVELS[G.level], nxt = LEVELS[G.level + 1];
+  const lastOfTier = !nxt || nxt.tier !== lvNow.tier;
+  $('res-next').classList.toggle('hidden', !correct || !nxt);
+  $('res-next').innerHTML = lastOfTier && nxt ? `Try ${TIERS[nxt.tier].en} &#9654;` : 'Next day &#9654;';
+  if (correct && lastOfTier) {
+    const nDays = LEVELS.filter((l) => l.tier === lvNow.tier).length;
+    $('res-text').insertAdjacentHTML('beforeend', `<br><br><b>You finished all ${nDays} ${TIERS[lvNow.tier].en} days!</b>` +
+      (nxt ? ` Now try the <b>${TIERS[nxt.tier].en}</b> level: a bigger prison!` : ' You are the best warden in town.'));
+  }
   $('hud').classList.add('hidden');
   showScreen('screen-result');
 }
@@ -1310,12 +1775,15 @@ function radial(c, x, y, r, rgb, a, mid = 0.6) {
   return g;
 }
 
-const LIGHT_SRC = LIGHTS.map((L) => ({ ...L, x: L.tx * TILE, y: L.ty * TILE, rgb: L.c.join(',') }));
+let LIGHT_SRC = [], SHAFTS = [];
 let holesCv, colorCv, vignetteCv, grainCv;
-const SHAFTS = WINDOWS.map((wx) => {
-  const x0 = wx * TILE + 8, x1 = wx * TILE + 24, y0 = 30, len = 92, sk = 30;
-  return [x0, y0, x1, y0, x1 + sk, y0 + len, x0 + sk, y0 + len];
-});
+function buildLightSources() {
+  LIGHT_SRC = LIGHTS.map((L) => ({ ...L, x: L.tx * TILE, y: L.ty * TILE, rgb: L.c.join(',') }));
+  SHAFTS = WINDOWS.map((wx) => {
+    const x0 = wx * TILE + 8, x1 = wx * TILE + 24, y0 = 30, len = 92, sk = 30;
+    return [x0, y0, x1, y0, x1 + sk, y0 + len, x0 + sk, y0 + len];
+  });
+}
 
 function bakeLights() {
   holesCv = makeCanvas(W, H); colorCv = makeCanvas(W, H);
@@ -1339,6 +1807,8 @@ function bakeLights() {
   h.fillStyle = 'rgba(0,0,0,0.2)';
   h.fillRect(YARD.x0 * TILE, YARD.y0 * TILE, (YARD.x1 - YARD.x0) * TILE, (YARD.y1 - YARD.y0) * TILE);
 
+}
+function makeGrain() {
   // film grain
   grainCv = makeCanvas(192, 192);
   const gc = grainCv.getContext('2d');
@@ -1349,7 +1819,7 @@ function bakeLights() {
   }
   gc.putImageData(img, 0, 0);
 }
-bakeLights();
+makeGrain();
 const grainPattern = ctx.createPattern(grainCv, 'repeat');
 
 // screen-sized vignette, rebuilt when the screen changes size
@@ -1368,30 +1838,55 @@ function flickerLevel(t) {
   if (s > 1.2) return 0.15;           // drops out
   return 0.85 + Math.sin(t * 50) * 0.05;
 }
-function searchPos() {
+function searchPos(k) {
+  const ph = k * 2.3;
   return {
-    x: (17.8 + (Math.sin(G.t * 0.45) + 1) / 2 * 10) * TILE,
-    y: (1.8 + (Math.sin(G.t * 0.31 + 1) + 1) / 2 * 6.2) * TILE,
+    x: (YARD.x0 + 0.8 + (Math.sin(G.t * 0.45 + ph) + 1) / 2 * (YARD.x1 - YARD.x0 - 2)) * TILE,
+    y: (YARD.y0 + 0.8 + (Math.sin(G.t * 0.31 + 1 + ph * 1.3) + 1) / 2 * (YARD.y1 - YARD.y0 - 1.8)) * TILE,
   };
+}
+// the part of the world that is on screen (lighting only works there)
+function viewRect() {
+  const x = Math.max(0, Math.floor(cam.x) - 2), y = Math.max(0, Math.floor(cam.y) - 2);
+  return { x, y, w: Math.min(W - x, Math.ceil(VW / ZOOM) + 4), h: Math.min(H - y, Math.ceil(VH / ZOOM) + 4) };
 }
 
 function renderLighting() {
   const flash = Math.min(1, G.flash);
-  const sp = searchPos();
+  const on = G.power;
+  const sps = on ? Array.from({ length: MAPDEF.searchlights || 1 }, (_, k) => searchPos(k)) : [];
   const fl = LIGHT_SRC.find((L) => L.flicker);
-  const flk = flickerLevel(G.t);
+  const flk = on ? flickerLevel(G.t) : 0;
+  const v = viewRect();
+  if (v.w <= 0 || v.h <= 0) return;
+  const inView = (L, r) => L.x + r > v.x && L.x - r < v.x + v.w && L.y + r > v.y && L.y - r < v.y + v.h;
+  const pulse = 0.7 + 0.3 * Math.sin(G.t * 3);
+  const [bxT, byT] = MAPDEF.beacon;
+  const bx = bxT * TILE, by = byT * TILE;
 
+  lctx.save();
+  lctx.beginPath(); lctx.rect(v.x, v.y, v.w, v.h); lctx.clip();
   lctx.globalCompositeOperation = 'source-over';
-  lctx.clearRect(0, 0, W, H);
-  lctx.fillStyle = `rgba(2,5,16,${0.88 * (1 - flash * 0.75)})`;
-  lctx.fillRect(0, 0, W, H);
+  lctx.clearRect(v.x, v.y, v.w, v.h);
+  lctx.fillStyle = `rgba(2,5,16,${(on ? 0.88 : 0.95) * (1 - flash * 0.75)})`;
+  lctx.fillRect(v.x, v.y, v.w, v.h);
   lctx.globalCompositeOperation = 'destination-out';
-  lctx.drawImage(holesCv, 0, 0);
-  // flickering corridor lamp
-  lctx.fillStyle = radial(lctx, fl.x, fl.y, fl.r, '0,0,0', fl.a * flk); tracePoly(lctx, fl.poly); lctx.fill();
-  // searchlight spot (outdoors, no walls)
-  lctx.fillStyle = radial(lctx, sp.x, sp.y, 72, '0,0,0', 0.95, 0.9);
-  lctx.beginPath(); lctx.arc(sp.x, sp.y, 72, 0, TAU); lctx.fill();
+  if (on) {
+    lctx.drawImage(holesCv, v.x, v.y, v.w, v.h, v.x, v.y, v.w, v.h);
+    // flickering corridor lamp
+    if (fl) { lctx.fillStyle = radial(lctx, fl.x, fl.y, fl.r, '0,0,0', fl.a * flk); tracePoly(lctx, fl.poly); lctx.fill(); }
+    // searchlight spots (outdoors, no walls)
+    for (const sp of sps) {
+      lctx.fillStyle = radial(lctx, sp.x, sp.y, 72, '0,0,0', 0.95, 0.9);
+      lctx.beginPath(); lctx.arc(sp.x, sp.y, 72, 0, TAU); lctx.fill();
+    }
+  } else {
+    // power cut: only weak red emergency lamps
+    for (const L of LIGHT_SRC) {
+      if (L.fixture || !inView(L, 70)) continue;
+      lctx.fillStyle = radial(lctx, L.x, L.y, 70, '0,0,0', 0.42 * pulse); tracePoly(lctx, L.poly); lctx.fill();
+    }
+  }
 
   let cone = null, glow = null, beacon = null;
   const p = G.player;
@@ -1402,56 +1897,82 @@ function renderLighting() {
     cone = castPoly(px, py, 240, p.ang - 0.5, p.ang + 0.5, 70);
     lctx.fillStyle = radial(lctx, px, py, 240, '0,0,0', 0.98, 0.75); tracePoly(lctx, cone, px, py); lctx.fill();
   }
-  if (G.alarmT > 0) {
-    const bx = 8.5 * TILE, by = 5.2 * TILE, ba = G.t * 5;
+  if (G.alarmT > 0 && inView({ x: bx, y: by }, 230)) {
+    const ba = G.t * 5;
     beacon = castPoly(bx, by, 220, ba - 0.38, ba + 0.38, 40);
     const k = Math.min(1, G.alarmT / 1.5);
     lctx.fillStyle = radial(lctx, bx, by, 220, '0,0,0', 0.55 * k); tracePoly(lctx, beacon, bx, by); lctx.fill();
   }
-  ctx.drawImage(lightCv, 0, 0);
+  lctx.restore();
+  ctx.drawImage(lightCv, v.x, v.y, v.w, v.h, v.x, v.y, v.w, v.h);
 
   // coloured light (additive)
   ctx.globalCompositeOperation = 'lighter';
-  ctx.drawImage(colorCv, 0, 0);
-  ctx.fillStyle = radial(ctx, fl.x, fl.y, fl.r, fl.rgb, 0.2 * flk, 0.45); tracePoly(ctx, fl.poly); ctx.fill();
-  ctx.fillStyle = radial(ctx, sp.x, sp.y, 72, '215,230,255', 0.2, 0.7);
-  ctx.beginPath(); ctx.arc(sp.x, sp.y, 72, 0, TAU); ctx.fill();
-  // searchlight beam from the tower
-  const tx = 28.15 * TILE, ty = 0.8 * TILE;
-  const ang = Math.atan2(sp.y - ty, sp.x - tx), dd = Math.hypot(sp.x - tx, sp.y - ty);
-  const nx = -Math.sin(ang) * 60, ny = Math.cos(ang) * 60;
-  const bg = ctx.createLinearGradient(tx, ty, sp.x, sp.y);
-  bg.addColorStop(0, 'rgba(200,220,255,0.16)'); bg.addColorStop(1, 'rgba(200,220,255,0.03)');
-  ctx.fillStyle = bg;
-  ctx.beginPath(); ctx.moveTo(tx - 3, ty); ctx.lineTo(sp.x + nx, sp.y + ny); ctx.lineTo(sp.x - nx, sp.y - ny); ctx.lineTo(tx + 3, ty); ctx.fill();
+  if (on) {
+    ctx.drawImage(colorCv, v.x, v.y, v.w, v.h, v.x, v.y, v.w, v.h);
+    if (fl) { ctx.fillStyle = radial(ctx, fl.x, fl.y, fl.r, fl.rgb, 0.2 * flk, 0.45); tracePoly(ctx, fl.poly); ctx.fill(); }
+    const tx = (YARD.x1 - 0.85) * TILE, ty = 0.8 * TILE;
+    for (const sp of sps) {
+      ctx.fillStyle = radial(ctx, sp.x, sp.y, 72, '215,230,255', 0.2, 0.7);
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, 72, 0, TAU); ctx.fill();
+      // beam from the tower
+      const ang = Math.atan2(sp.y - ty, sp.x - tx);
+      const nx = -Math.sin(ang) * 60, ny = Math.cos(ang) * 60;
+      const bg = ctx.createLinearGradient(tx, ty, sp.x, sp.y);
+      bg.addColorStop(0, 'rgba(200,220,255,0.16)'); bg.addColorStop(1, 'rgba(200,220,255,0.03)');
+      ctx.fillStyle = bg;
+      ctx.beginPath(); ctx.moveTo(tx - 3, ty); ctx.lineTo(sp.x + nx, sp.y + ny); ctx.lineTo(sp.x - nx, sp.y - ny); ctx.lineTo(tx + 3, ty); ctx.fill();
+    }
+  } else {
+    for (const L of LIGHT_SRC) {
+      if (L.fixture || !inView(L, 70)) continue;
+      ctx.fillStyle = radial(ctx, L.x, L.y, 70, '255,40,30', 0.2 * pulse, 0.5); tracePoly(ctx, L.poly); ctx.fill();
+    }
+  }
   if (cone) {
     ctx.fillStyle = radial(ctx, p.x, p.y - 12, 240, '255,225,170', 0.13, 0.6); tracePoly(ctx, cone, p.x, p.y - 12); ctx.fill();
   }
   if (beacon) {
     const k = Math.min(1, G.alarmT / 1.5);
-    ctx.fillStyle = radial(ctx, 8.5 * TILE, 5.2 * TILE, 220, '255,40,30', 0.5 * k, 0.6);
-    tracePoly(ctx, beacon, 8.5 * TILE, 5.2 * TILE); ctx.fill();
+    ctx.fillStyle = radial(ctx, bx, by, 220, '255,40,30', 0.5 * k, 0.6);
+    tracePoly(ctx, beacon, bx, by); ctx.fill();
   }
   // lamp fixtures
   for (const L of LIGHT_SRC) {
-    const on = L.flicker ? flk : 1;
+    if (!inView(L, 20)) continue;
+    if (!on) {
+      if (L.fixture) continue;
+      ctx.fillStyle = `rgba(255,60,40,${0.8 * pulse})`;
+      ctx.beginPath(); ctx.arc(L.x, L.y, 2, 0, TAU); ctx.fill();
+      continue;
+    }
+    const lit = L.flicker ? flk : 1;
     const r = L.fixture === 'flood' ? 18 : 11;
-    ctx.fillStyle = radial(ctx, L.x, L.y, r, L.rgb, 0.55 * on, 0.4);
+    ctx.fillStyle = radial(ctx, L.x, L.y, r, L.rgb, 0.55 * lit, 0.4);
     ctx.beginPath(); ctx.arc(L.x, L.y, r, 0, TAU); ctx.fill();
-    ctx.fillStyle = `rgba(255,255,240,${0.85 * on})`;
+    ctx.fillStyle = `rgba(255,255,240,${0.85 * lit})`;
     ctx.beginPath(); ctx.arc(L.x, L.y, 1.8, 0, TAU); ctx.fill();
   }
   if (beacon) {
     ctx.fillStyle = 'rgba(255,60,40,0.9)';
-    ctx.beginPath(); ctx.arc(8.5 * TILE, 5.2 * TILE, 3, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(bx, by, 3, 0, TAU); ctx.fill();
   }
   ctx.globalCompositeOperation = 'source-over';
 }
 
 /* ---------- weather & particles ---------- */
-const RAIN = [];
+let RAIN = [], MOTES = [], FOG = [];
 const SPLASH = [];
-for (let i = 0; i < 170; i++) RAIN.push(newDrop(true));
+function initWeather() {
+  const yw = YARD.x1 - YARD.x0, yh = YARD.y1 - YARD.y0;
+  RAIN = []; SPLASH.length = 0;
+  const n = Math.round(170 * Math.min(2.6, (yw * yh) / 96));
+  for (let i = 0; i < n; i++) RAIN.push(newDrop(true));
+  MOTES = [];
+  SHAFTS.forEach((sh, k) => { for (let i = 0; i < 7; i++) MOTES.push({ k, u: Math.random(), v: Math.random(), ph: Math.random() * TAU }); });
+  FOG = Array.from({ length: Math.max(4, Math.round(yw / 3)) }, (_, i) => ({
+    x: (YARD.x0 + i * 3) * TILE, y: (YARD.y0 + 1 + (i % 3) * (yh - 2) / 2) * TILE, r: 90 + (i % 4) * 15, sp: 6 + (i % 4) * 3 }));
+}
 function newDrop(anyY) {
   return {
     x: (YARD.x0 - 1.5 + Math.random() * (YARD.x1 - YARD.x0 + 1.5)) * TILE,
@@ -1460,9 +1981,18 @@ function newDrop(anyY) {
     sp: 520 + Math.random() * 220, len: 9 + Math.random() * 8,
   };
 }
-const MOTES = [];
-SHAFTS.forEach((s, k) => { for (let i = 0; i < 7; i++) MOTES.push({ k, u: Math.random(), v: Math.random(), ph: Math.random() * TAU }); });
-const FOG = [0, 1, 2, 3].map((i) => ({ x: (YARD.x0 + i * 3) * TILE, y: (YARD.y0 + 1 + (i % 2) * 4) * TILE, r: 90 + i * 15, sp: 6 + i * 3 }));
+
+/* ---------- load a map: rebuild everything that depends on it ---------- */
+function applyMap() {
+  COLS = MAP[0].length; ROWS = MAP.length; W = COLS * TILE; H = ROWS * TILE;
+  const d = MAPDEF.desk;
+  DESK = { x0: d.x * TILE, x1: (d.x + d.w) * TILE, y0: d.y * TILE, y1: (d.y + 1) * TILE };
+  ROOMS = MAPDEF.rooms; roomNow = null;
+  lightCv = makeCanvas(W, H); lctx = lightCv.getContext('2d');
+  mapCv = renderMap(mapScale());
+  buildLightSources(); bakeLights(); initWeather(); resetMinimap();
+  document.body.classList.toggle('has-mm', !!MAPDEF.minimap);
+}
 
 function updateWeather(dt) {
   for (const d of RAIN) {
@@ -1561,12 +2091,18 @@ function renderPost() {
   }
 }
 
-// arrow at the screen edge pointing to the desk once all clues are found
+// arrow at the screen edge: to the generator during a power cut, to the desk once all clues are found
 function renderDeskArrow() {
-  if (G.state !== 'play' || G.found.length < stmts().length) return;
-  const dx = (24.5 * TILE - cam.x) * ZOOM, dy = (12.5 * TILE - cam.y) * ZOOM;
+  if (G.state !== 'play') return;
+  let wx, wy, label, col;
+  if (!G.power && MAPDEF.generator) {
+    wx = (MAPDEF.generator[0] + 1) * TILE; wy = (MAPDEF.generator[1] + 1) * TILE; label = 'POWER'; col = '#ff5a4a';
+  } else if (G.found.length >= stmts().length) {
+    wx = (DESK.x0 + DESK.x1) / 2; wy = DESK.y0 + TILE / 2; label = 'DESK'; col = '#f2b33d';
+  } else return;
+  const dx = (wx - cam.x) * ZOOM, dy = (wy - cam.y) * ZOOM;
   const m = 44;
-  if (dx > m && dx < VW - m && dy > m && dy < VH - m) return;   // desk is on screen
+  if (dx > m && dx < VW - m && dy > m && dy < VH - m) return;   // target is on screen
   const cx = VW / 2, cy = VH / 2;
   const a = Math.atan2(dy - cy, dx - cx);
   const k = Math.min((VW / 2 - m) / Math.abs(Math.cos(a) || 1e-6), (VH / 2 - m) / Math.abs(Math.sin(a) || 1e-6));
@@ -1574,15 +2110,14 @@ function renderDeskArrow() {
   const pulse = 1 + Math.sin(G.t * 6) * 0.08;
   ctx.save();
   ctx.translate(x, y);
-  ctx.fillStyle = 'rgba(10,14,22,0.85)'; ctx.strokeStyle = '#f2b33d'; ctx.lineWidth = 2;
+  ctx.fillStyle = 'rgba(10,14,22,0.85)'; ctx.strokeStyle = col; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(0, 0, 22 * pulse, 0, TAU); ctx.fill(); ctx.stroke();
   ctx.rotate(a);
-  ctx.fillStyle = '#f2b33d';
+  ctx.fillStyle = col;
   ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(2, -8); ctx.lineTo(2, 8); ctx.fill();
   ctx.rotate(-a);
-  ctx.font = 'bold 9px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = 'bold 10px Nunito, sans-serif';
-  ctx.fillText('DESK', 0, 33);
+  ctx.font = 'bold 10px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, 0, 33);
   ctx.restore();
 }
 
@@ -1645,6 +2180,10 @@ function update(dt) {
       pick([() => Sound.drip(), () => Sound.drip(), () => Sound.clank(), () => Sound.door(), () => Sound.buzz()])();
     }
 
+    checkPowerCut();
+    findHidden();
+    updateMinimap(dt);
+
     // room banner
     const rm = roomAt(p);
     if (rm && rm !== roomNow) { roomNow = rm; showRoom(rm); }
@@ -1660,8 +2199,15 @@ function update(dt) {
     } else if (ev) {
       pr.innerHTML = `${key}${EVIDENCE_TYPES[ev.type].icon} ${EVIDENCE_TYPES[ev.type].verb}`; pr.classList.remove('hidden');
       btn.textContent = 'LOOK'; btn.classList.remove('dim');
+    } else if (nearDoor()) {
+      pr.innerHTML = `${key}&#128272; Enter the door code`; pr.classList.remove('hidden');
+      btn.textContent = 'CODE'; btn.classList.remove('dim');
+    } else if (nearGenerator()) {
+      pr.innerHTML = `${key}&#9889; Fix the generator`; pr.classList.remove('hidden');
+      btn.textContent = 'FIX'; btn.classList.remove('dim');
     } else if (nearDesk()) {
-      pr.innerHTML = `${key}Open the line-up (${G.found.length}/${stmts().length} clues)`; pr.classList.remove('hidden');
+      pr.innerHTML = G.power ? `${key}Open the line-up (${G.found.length}/${stmts().length} clues)` : '&#9889; No power! Fix the generator first.';
+      pr.classList.remove('hidden');
       btn.textContent = 'DESK'; btn.classList.remove('dim');
     } else {
       pr.classList.add('hidden');
@@ -1674,6 +2220,7 @@ function update(dt) {
   // NPCs wander
   if (G.state === 'play' || G.state === 'briefing') {
     for (const n of G.npcs) {
+      if (n.fleeing) { updateRunner(n, dt); continue; }
       const near = G.player && dist(n, G.player) < 70;
       if (near) {
         n.moving = false; n.walk = 0;
@@ -1682,9 +2229,15 @@ function update(dt) {
         continue;
       }
       if (n.wait > 0) { n.wait -= dt; n.moving = false; n.walk = 0; continue; }
+      if (n.path) { followPath(n, dt); continue; }
       const dx = n.tx - n.x, dy = n.ty - n.y, d = Math.hypot(dx, dy);
       if (d < 2) {
         n.wait = 1 + Math.random() * 3;
+        // walkers sometimes go to another room
+        if (n.wander && G.state === 'play' && Math.random() < 0.45) {
+          n.path = findPath(n, pick(SPAWNS));
+          if (n.path) { n.wait = 0.4; continue; }
+        }
         const a = Math.random() * TAU, r = Math.random() * 40;
         n.tx = n.home.x + Math.cos(a) * r; n.ty = n.home.y + Math.sin(a) * r;
         if (!tileFree(n.tx, n.ty)) { n.tx = n.home.x; n.ty = n.home.y; }
@@ -1714,6 +2267,107 @@ function update(dt) {
   }
 }
 
+// shortest walk on the tile grid (breadth-first search); returns a list of points
+function findPath(n, [gx, gy]) {
+  const sx = Math.floor(n.x / TILE), sy = Math.floor((n.y - 4) / TILE);
+  if (sx === gx && sy === gy) return null;
+  const prev = new Int32Array(COLS * ROWS).fill(-1);
+  const start = sy * COLS + sx, goal = gy * COLS + gx;
+  prev[start] = start;
+  const q = [start];
+  for (let qi = 0; qi < q.length; qi++) {
+    const cur = q[qi];
+    if (cur === goal) break;
+    const cx = cur % COLS, cy = (cur - cx) / COLS;
+    for (const [ddx, ddy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + ddx, ny = cy + ddy;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+      const ni = ny * COLS + nx;
+      if (prev[ni] !== -1 || SOLID.has(MAP[ny][nx])) continue;
+      prev[ni] = cur; q.push(ni);
+    }
+  }
+  if (prev[goal] === -1) return null;
+  const pts = [];
+  for (let c = goal; c !== start; c = prev[c]) pts.push([(c % COLS + 0.5) * TILE, (Math.floor(c / COLS) + 0.75) * TILE]);
+  pts.push([(sx + 0.5) * TILE, (sy + 0.75) * TILE]);
+  return pts.reverse();
+}
+function startFlee(n) {
+  const p = G.player;
+  // run to a far place
+  const far = SPAWNS.map((s) => ({ s, d: Math.hypot(s[0] * TILE - p.x, s[1] * TILE - p.y) })).sort((a, b) => b.d - a.d).slice(0, 10);
+  for (const { s } of shuffle(far)) {
+    const path = findPath(n, s);
+    if (path && path.length > 12) { n.path = path; break; }
+  }
+  if (!n.path) { n.fled = true; return; }
+  n.fleeing = true; n.wait = 0;
+  Sound.run();
+  toast(`${n.name} is running away! Catch him!`, 2600, true);
+}
+function updateRunner(n, dt) {
+  if (G.state === 'play' && dist(n, G.player) < 30) {   // caught!
+    n.fleeing = false; n.fled = true; n.path = null;
+    n.intro = pick(CAUGHT_LINES);
+    n.home = { x: n.x, y: n.y }; n.tx = n.x; n.ty = n.y; n.wait = 2; n.moving = false; n.walk = 0;
+    Sound.right();
+    toast(`You caught ${n.name}! Now talk to him.`, 2400);
+    return;
+  }
+  if (G.state !== 'play') { n.moving = false; return; }
+  if (n.path) followPath(n, dt, 112);
+  if (!n.path) {   // he reached his hiding place and gives up
+    n.fleeing = false; n.fled = true;
+    n.intro = pick(CAUGHT_LINES);
+    n.wait = 2;
+  }
+}
+// HARD: torn notes appear when you are very close, or when your flashlight points at them
+function lineOfSight(x0, y0, x1, y1) {
+  const d = Math.hypot(x1 - x0, y1 - y0), steps = Math.ceil(d / 8);
+  for (let i = 1; i < steps; i++) {
+    const x = x0 + (x1 - x0) * i / steps, y = y0 + (y1 - y0) * i / steps;
+    if (OPAQUE.has(tileAt(Math.floor(x / TILE), Math.floor(y / TILE)))) return false;
+  }
+  return true;
+}
+function findHidden() {
+  const p = G.player, px = p.x, py = p.y - 12;
+  for (const e of G.evidence) {
+    if (!e.hidden || e.found) continue;
+    const d = Math.hypot(e.x - px, e.y - py);
+    if (d > 4.3 * TILE) continue;
+    let seen = d < 1.9 * TILE;
+    if (!seen) {
+      const a = Math.atan2(e.y - py, e.x - px);
+      const diff = Math.abs(((a - p.ang + Math.PI) % TAU + TAU) % TAU - Math.PI);
+      seen = diff < 0.42 && lineOfSight(px, py, e.x, e.y);
+    }
+    if (seen) {
+      e.found = true;
+      Sound.glint();
+      toast('\u{1F526} You found a hidden note!', 2200);
+    }
+  }
+}
+function followPath(n, dt, speed = 46) {
+  const [wx, wy] = n.path[0];
+  const dx = wx - n.x, dy = wy - n.y, d = Math.hypot(dx, dy);
+  if (d < 1.5) {
+    n.x = wx; n.y = wy; n.path.shift();
+    if (!n.path.length) {   // arrived: stay here for a while
+      n.path = null; n.home = { x: wx, y: wy }; n.tx = wx; n.ty = wy;
+      n.wait = 5 + Math.random() * 7; n.moving = false; n.walk = 0;
+    }
+    return;
+  }
+  const sp = speed * dt;
+  n.x += (dx / d) * Math.min(sp, d); n.y += (dy / d) * Math.min(sp, d);
+  n.moving = true; n.walk += dt * (speed > 60 ? 16 : 10);
+  n.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+}
+
 /* ============================================================
    RENDER
    ============================================================ */
@@ -1724,7 +2378,7 @@ function drawBubble(n) {
   const bob = Math.sin(G.t * 3 + n.x) * 1.5;
   ctx.save();
   ctx.translate(n.x, y + bob);
-  const col = n.solved ? '76,196,106' : n.talked && n.clue == null ? '150,160,180' : '242,179,61';
+  const col = n.fleeing ? '255,80,60' : n.solved ? '76,196,106' : n.talked && n.clue == null ? '150,160,180' : '242,179,61';
   ctx.fillStyle = radial(ctx, 0, 0, 16, col, 0.35);
   ctx.beginPath(); ctx.arc(0, 0, 16, 0, TAU); ctx.fill();
   ctx.fillStyle = `rgba(${col},0.95)`;
@@ -1732,7 +2386,7 @@ function drawBubble(n) {
   ctx.beginPath(); ctx.arc(0, 0, 7, 0, TAU); ctx.fill(); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-3, 5); ctx.lineTo(0, 10); ctx.lineTo(3, 5); ctx.fill();
   ctx.fillStyle = '#1a1205'; ctx.font = 'bold 10px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(n.solved ? '✓' : n.talked && n.clue == null ? '…' : '?', 0, 0.5);
+  ctx.fillText(n.fleeing ? '!' : n.solved ? '✓' : n.talked && n.clue == null ? '…' : '?', 0, 0.5);
   ctx.restore();
 }
 
@@ -1744,7 +2398,7 @@ function render() {
   ctx.drawImage(mapCv, 0, 0, W, H);
   const showPeople = G.player && G.state !== 'title';
   if (showPeople) {
-    for (const e of G.evidence) drawEvidenceSprite(e);
+    for (const e of G.evidence) if (!e.hidden || e.found) drawEvidenceSprite(e);
     const ents = [...G.npcs.map((n) => ({ n, y: n.y })), { p: G.player, y: G.player.y }].sort((a, b) => a.y - b.y);
     for (const e of ents) {
       if (e.n) drawPerson(ctx, e.n.x, e.n.y, 1.05, e.n.look, { facing: e.n.facing, walk: e.n.moving ? e.n.walk : 0, uniform: 'prisoner', number: e.n.number });
@@ -1757,11 +2411,12 @@ function render() {
   renderPost();
   worldTransform();
   if (showPeople) {
-    for (const e of G.evidence) if (!e.solved) drawSparkle(e);
+    for (const e of G.evidence) if (!e.solved && (!e.hidden || e.found)) drawSparkle(e);
     for (const n of G.npcs) drawBubble(n);
+    drawMachineMarkers();
     if (G.state === 'play' || G.state === 'confirm') {
-      const ready = G.found.length >= stmts().length;
-      const bx = 24.5 * TILE, by = 11.6 * TILE + Math.sin(G.t * 4) * 2;
+      const ready = G.found.length >= stmts().length && G.power;
+      const bx = (DESK.x0 + DESK.x1) / 2, by = DESK.y0 - 0.4 * TILE + Math.sin(G.t * 4) * 2;
       ctx.fillStyle = ready ? 'rgba(242,179,61,0.95)' : 'rgba(255,255,255,0.4)';
       ctx.beginPath(); ctx.moveTo(bx - 7, by - 8); ctx.lineTo(bx + 7, by - 8); ctx.lineTo(bx, by); ctx.fill();
     }
@@ -1779,6 +2434,7 @@ function frame(now) {
   render();
   requestAnimationFrame(frame);
 }
+applyMap();
 renderTitle();
 resize();
 requestAnimationFrame(frame);

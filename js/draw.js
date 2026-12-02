@@ -217,7 +217,8 @@ function drawPerson(ctx, x, y, s, p, o = {}) {
 
 /* ---------- map pre-render ---------- */
 const TILE = 32;
-const FLOOR_OF = { b: '.', B: '.', T: '=', K: '=', W: 'o', N: ',', H: ',' };
+const FLOOR_OF = { b: '.', B: '.', T: '=', W: 'o', N: ',', H: ',', L: '-', M: '-', G: '.' };
+const FLOORS = '.,=_o-';
 
 function hashN(x, y, k = 0) {
   let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0;
@@ -236,15 +237,19 @@ function renderMap(scale = 1) {
 
   function floorChar(x, y) {
     const t = at(x, y);
-    if (t === 'S') return x >= 22 ? 'o' : '_';
-    if (t === 'D') {
-      for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
-        const n = at(x + dx, y + dy);
-        if ('.,=_o'.includes(n)) return n;
-      }
-      return '.';
+    if (FLOORS.includes(t)) return t;
+    if (FLOOR_OF[t]) return FLOOR_OF[t];
+    // doors, shelves, counters, crates...: use the floor next to them
+    const order = t === 'D' || t === 'X' ? [[0, 1], [0, -1], [1, 0], [-1, 0]] : [[0, 1], [-1, 0], [1, 0], [0, -1]];
+    for (const [dx, dy] of order) {
+      const n = at(x + dx, y + dy);
+      if (FLOORS.includes(n)) return n;
     }
-    return FLOOR_OF[t] || t;
+    for (const [dx, dy] of [[0, 2], [-2, 0], [2, 0], [0, -2]]) {
+      const n = at(x + dx, y + dy);
+      if (FLOORS.includes(n)) return n;
+    }
+    return '.';
   }
 
   function drawFloor(f, x, y) {
@@ -275,6 +280,12 @@ function renderMap(scale = 1) {
         c.fillRect(px + ((y * 13) % 32), py, 1, TILE);
         break;
       }
+      case '-': {
+        c.fillStyle = (x + y) % 2 ? '#b9c4cc' : '#aab6bf'; c.fillRect(px, py, TILE, TILE);
+        c.fillStyle = 'rgba(40,60,80,0.18)'; c.fillRect(px, py + TILE - 1, TILE, 1); c.fillRect(px + TILE - 1, py, 1, TILE);
+        c.fillRect(px, py + 15, TILE, 1); c.fillRect(px + 15, py, 1, TILE);
+        break;
+      }
       case 'o': {
         c.fillStyle = '#5a2e36'; c.fillRect(px, py, TILE, TILE);
         c.fillStyle = 'rgba(255,220,180,0.07)';
@@ -284,11 +295,49 @@ function renderMap(scale = 1) {
     }
   }
 
+  const gens = [];
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
     const t = at(x, y), px = x * TILE, py = y * TILE;
     if (t === '#') continue;
     drawFloor(floorChar(x, y), x, y);
     switch (t) {
+      case 'X': {   // locked steel door with a keypad
+        const horiz = at(x, y - 1) === '#' || at(x, y + 1) === '#';
+        c.fillStyle = '#4a5260'; c.fillRect(px + (horiz ? 4 : 0), py + (horiz ? 0 : 4), horiz ? 24 : TILE, horiz ? TILE : 24);
+        c.fillStyle = '#2b313b';
+        if (horiz) { c.fillRect(px + 4, py, 2, TILE); c.fillRect(px + 26, py, 2, TILE); } else { c.fillRect(px, py + 4, TILE, 2); c.fillRect(px, py + 26, TILE, 2); }
+        c.fillStyle = '#d8a13a'; for (let i = 0; i < 4; i++) c.fillRect(px + (horiz ? 7 : 3 + i * 7), py + (horiz ? 3 + i * 7 : 7), horiz ? 18 : 4, horiz ? 4 : 18);
+        c.fillStyle = '#1a1d22'; c.fillRect(px + 22, py + 9, 9, 13);
+        c.fillStyle = '#ff4a3a'; c.fillRect(px + 25, py + 11, 3, 2);
+        c.fillStyle = '#9aa3b0'; for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) c.fillRect(px + 23.5 + j * 3.5, py + 14.5 + i * 2.4, 2, 1.6);
+        break;
+      }
+      case 'L':   // washing machine
+        c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(px + 2, py + 26, 28, 5);
+        c.fillStyle = '#e8ecef'; c.fillRect(px + 2, py + 1, 28, 27);
+        c.fillStyle = '#c9cfd4'; c.fillRect(px + 2, py + 1, 28, 6);
+        c.fillStyle = '#5a6470'; c.fillRect(px + 22, py + 3, 5, 2);
+        c.fillStyle = '#7d8892'; c.beginPath(); c.arc(px + 16, py + 17, 8.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = hashN(x, y) > 0.5 ? '#3f6fa8' : '#5a86b8'; c.beginPath(); c.arc(px + 16, py + 17, 6.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillRect(px + 12, py + 13, 3, 2);
+        break;
+      case 'M':   // hospital bed
+        c.fillStyle = '#9aa4ae'; c.fillRect(px + 3, py + 2, 26, 29);
+        c.fillStyle = '#f4f6f8'; c.fillRect(px + 5, py + 3, 22, 7);
+        c.fillStyle = '#7fc7c0'; c.fillRect(px + 5, py + 11, 22, 18);
+        c.fillStyle = '#a3dbd5'; c.fillRect(px + 5, py + 11, 22, 3);
+        c.fillStyle = '#d84a4a'; c.fillRect(px + 14, py + 18, 4, 9); c.fillRect(px + 11.5, py + 20.5, 9, 4);
+        break;
+      case 'G':   // generator: drawn after the floor pass
+        if (at(x - 1, y) !== 'G' && at(x, y - 1) !== 'G') gens.push([px, py]);
+        break;
+      case 'C':   // wooden crate
+        c.fillStyle = 'rgba(0,0,0,0.28)'; c.fillRect(px + 2, py + 25, 29, 6);
+        c.fillStyle = '#8a6438'; c.fillRect(px + 2, py + 2, 28, 26);
+        c.fillStyle = '#a57b48'; c.fillRect(px + 2, py + 2, 28, 4);
+        c.strokeStyle = '#5e4222'; c.lineWidth = 2; c.strokeRect(px + 3, py + 3, 26, 24);
+        c.beginPath(); c.moveTo(px + 4, py + 4); c.lineTo(px + 28, py + 26); c.stroke();
+        break;
       case 'D':
         c.fillStyle = 'rgba(0,0,0,0.25)';
         if (at(x - 1, y) === '#' || at(x + 1, y) === '#' || at(x - 1, y) === 'D' || at(x + 1, y) === 'D') { c.fillRect(px, py + 2, TILE, 3); c.fillRect(px, py + TILE - 5, TILE, 3); }
@@ -358,6 +407,20 @@ function renderMap(scale = 1) {
     }
   }
 
+  for (const [px, py] of gens) {
+        c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(px - 2, py + 52, 68, 10);
+        c.fillStyle = '#5b6470'; rr(c, px - 2, py + 2, 68, 54, 5); c.fill();
+        c.fillStyle = '#6e7885'; rr(c, px - 2, py + 2, 68, 12, 5); c.fill();
+        c.fillStyle = '#c99a2e'; for (let i = 0; i < 7; i++) c.fillRect(px + 2 + i * 9, py + 46, 5, 6);
+        c.fillStyle = '#2a2f36'; c.fillRect(px + 6, py + 18, 30, 22);
+        c.fillStyle = '#3d444e'; for (let i = 0; i < 5; i++) c.fillRect(px + 8, py + 20 + i * 4, 26, 2);
+        c.fillStyle = '#1b1f25'; c.beginPath(); c.arc(px + 50, py + 28, 9, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = '#d8dde3'; c.lineWidth = 1.5; c.beginPath(); c.arc(px + 50, py + 28, 7, Math.PI, Math.PI * 2); c.stroke();
+        c.beginPath(); c.moveTo(px + 50, py + 28); c.lineTo(px + 54, py + 23); c.stroke();
+        c.fillStyle = '#ffd34a'; c.beginPath(); c.moveTo(px + 47, py + 42); c.lineTo(px + 53, py + 42); c.lineTo(px + 50, py + 37); c.fill();
+        c.fillStyle = '#222'; c.fillRect(px + 49.5, py + 39, 1, 2);
+  }
+
   // walls (3/4 view: top + front face)
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
     if (at(x, y) !== '#') continue;
@@ -388,26 +451,24 @@ function renderMap(scale = 1) {
     c.fillRect(px + 8, py + 21, 16, 1.4);
   }
   // puddles in the yard
-  for (let i = 0; i < 9; i++) {
+  const nPud = Math.round((YARD.x1 - YARD.x0) * (YARD.y1 - YARD.y0) / 10);
+  for (let i = 0; i < nPud; i++) {
     const x = (YARD.x0 + 0.5 + hashN(i, 3) * (YARD.x1 - YARD.x0 - 1)) * TILE;
     const y = (YARD.y0 + 0.5 + hashN(5, i) * (YARD.y1 - YARD.y0 - 1)) * TILE;
-    if ('NH#'.includes(at(Math.floor(x / TILE), Math.floor(y / TILE)))) continue;
+    if ('NHC#'.includes(at(Math.floor(x / TILE), Math.floor(y / TILE)))) continue;
     c.fillStyle = 'rgba(30,50,70,0.55)';
     c.beginPath(); c.ellipse(x, y, 14 + hashN(i, i) * 14, 5 + hashN(i, 9) * 4, 0, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(160,190,230,0.12)';
     c.beginPath(); c.ellipse(x - 3, y - 1, 7, 1.5, 0, 0, Math.PI * 2); c.fill();
   }
   // yard floodlight tower
-  c.fillStyle = '#2a2e36'; c.fillRect(27.9 * TILE, 0.6 * TILE, 12, 16);
-  c.fillStyle = '#cfd8e6'; c.fillRect(27.9 * TILE + 1, 0.6 * TILE + 2, 10, 6);
+  const tw = (YARD.x1 - 1.1) * TILE;
+  c.fillStyle = '#2a2e36'; c.fillRect(tw, 0.6 * TILE, 12, 16);
+  c.fillStyle = '#cfd8e6'; c.fillRect(tw + 1, 0.6 * TILE + 2, 10, 6);
   // room labels
   c.font = 'bold 10px "Press Start 2P", monospace'; c.textAlign = 'center';
   const label = (txt, x, y) => { c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillText(txt, x + 1, y + 1); c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillText(txt, x, y); };
-  label('CELL BLOCK', 8.5 * TILE, 8.6 * TILE);
-  label('YARD', 23 * TILE, 8.6 * TILE);
-  label('CAFETERIA', 6.5 * TILE, 16.7 * TILE);
-  label('LIBRARY', 19 * TILE, 16.7 * TILE);
-  label('OFFICE', 25.5 * TILE, 10.6 * TILE);
+  for (const [txt, lx, ly] of MAPDEF.labels) label(txt, lx * TILE, ly * TILE);
   return cv;
 }
 
